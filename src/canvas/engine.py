@@ -115,6 +115,7 @@ def build_draw_schema(action_limit=16, allow_paints=False, strict_geometry=True)
         props["kind"] = {"type": "string", "enum": [kind]}
         for name in ("color", "fill_color", "gradient_color"):
             props[name]["pattern"] = "^#[0-9a-fA-F]{6}$"
+        props["gradient_stops"]["items"]["properties"]["color"]["pattern"] = "^#[0-9a-fA-F]{6}$"
 
         required = ["kind"]
         if kind in {"curve", "path", "polygon", "line", "erase"}:

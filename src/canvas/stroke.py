@@ -23,15 +23,17 @@ def _finite(points):
     return all(math.isfinite(x) and math.isfinite(y) for x, y in points)
 
 
-def sample_points(points):
+def sample_points(points, *, cubic=None):
     """Dense samples along a point list.
 
     Accepts either a cubic chain (start + 3n points, as the engine's 'curve')
     or a plain polyline (engine's 'path'/'line').  Detection: cubic chains
-    have 1 + 3n points.
+    have 1 + 3n points. Pass cubic explicitly when the action kind is known.
     """
     points = [(float(x), float(y)) for x, y in points]
-    if len(points) >= 4 and (len(points) - 1) % 3 == 0:
+    if cubic is None:
+        cubic = len(points) >= 4 and (len(points) - 1) % 3 == 0
+    if cubic and len(points) >= 4 and (len(points) - 1) % 3 == 0:
         samples = [points[0]]
         for i in range(1, len(points) - 2, 3):
             p0, p1, p2, p3 = points[i - 1], points[i], points[i + 1], points[i + 2]
@@ -63,13 +65,13 @@ def _width_envelope(t, base, taper, pressure=0.8):
     return base * (taper + (1.0 - taper) * bell)
 
 
-def taper_outline(points, base=6.0, taper=0.55, pressure=0.8):
+def taper_outline(points, base=6.0, taper=0.55, pressure=0.8, *, cubic=None):
     """Build a closed outline polygon around a stroke with a width profile.
 
     Returns a list of [x, y] closing back on the start, suitable as a filled
     SVG path.  Falls back to the input points when degenerate.
     """
-    samples = sample_points(points)
+    samples = sample_points(points, cubic=cubic)
     if len(samples) < 2 or base <= 0:
         return [[x, y] for x, y in samples]
 

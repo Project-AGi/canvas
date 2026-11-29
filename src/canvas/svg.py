@@ -99,27 +99,27 @@ class Renderer:
             self.objects = []
             return
         if kind == 'back':
-            self._snapshot()
             index = self._find(action.get('id'))
-            if index:
+            if index is not None:
+                self._snapshot()
                 self.objects.insert(0, self.objects.pop(index))
             return
         if kind == 'front':
-            self._snapshot()
             index = self._find(action.get('id'))
             if index is not None:
+                self._snapshot()
                 self.objects.append(self.objects.pop(index))
             return
         if kind == 'delete':
-            self._snapshot()
             index = self._find(action.get('id'))
             if index is not None:
+                self._snapshot()
                 self.objects.pop(index)
             return
         if kind == 'move':
-            self._snapshot()
             index = self._find(action.get('id'))
             if index is not None:
+                self._snapshot()
                 obj = self.objects[index]
                 dx, dy = float(action.get('dx', 0)), float(action.get('dy', 0))
                 if 'points' in obj:
@@ -188,7 +188,7 @@ class Renderer:
         size = max(1.0, float(obj.get('size', 6)))
         color = obj.get('color', '#333333')
         if brush == 'ink' and obj['kind'] in ('curve', 'path', 'line'):
-            outline = _stroke.taper_outline(obj['points'], base=size)
+            outline = _stroke.taper_outline(obj['points'], base=size, cubic=obj['kind'] == 'curve')
             od = _path_from_points(outline, 'polygon', False)
             return f'<path d="{od}" fill="{color}" fill-opacity="0.92" stroke="none"/>'
         if brush == 'soft':
@@ -208,7 +208,7 @@ class Renderer:
             d = _path_from_points(obj['points'], kind, obj.get('smooth', False))
             parts.append(f'<path d="{d}" {fill_attr} opacity="{opacity}" fill-rule="evenodd"/>')
             if stroke_color:
-                parts.append(self._stroke_element(obj, d))
+                parts.append(f'<g opacity="{opacity}">{self._stroke_element(obj, d)}</g>')
         elif kind in ('rectangle', 'ellipse'):
             x, y = float(obj.get('x', 0)), float(obj.get('y', 0))
             w, h = float(obj.get('width', 0)), float(obj.get('height', 0))
@@ -219,7 +219,7 @@ class Renderer:
             parts.append(f'{shape} {fill_attr} opacity="{opacity}"/>')
             if stroke_color:
                 sw = max(1.0, float(obj.get('size', 4)))
-                parts.append(f'{shape} fill="none" stroke="{stroke_color}" stroke-width="{_fmt(sw)}"/>')
+                parts.append(f'{shape} fill="none" stroke="{stroke_color}" stroke-width="{_fmt(sw)}" opacity="{opacity}"/>')
         elif kind == 'text':
             font = _FONT_STACKS[obj.get('font', 'sans')]
             parts.append(f'<text x="{_fmt(obj.get("x", 0))}" y="{_fmt(obj.get("y", 0) + float(obj.get("size", 24)) * 0.8)}"'
@@ -251,6 +251,8 @@ class Renderer:
         return ''.join(parts)
 
     def to_svg(self, grain=True):
+        if any(obj['kind'] == 'erase' for obj in self.objects):
+            raise ValueError('SVG export cannot preserve eraser strokes; export as PNG instead')
         defs = self._defs()
         body = [f'<rect x="0" y="0" width="{W}" height="{H}" fill="{self.background}"/>']
         for obj in self.objects:

@@ -272,7 +272,64 @@ def test_production_geometry_schema_rejects_missing_geometry_and_invalid_paints(
         bad['actions'][0]['color'] = color
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(bad, schema)
+    bad = copy.deepcopy(payload)
+    bad['actions'][0]['gradient_stops'] = [
+        {'offset': 0, 'color': '#cc2222'}, {'offset': 1, 'color': 'red'}]
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, schema)
+    with pytest.raises(ValueError, match='gradient stop'):
+        validate_actions(bad['actions'])
     jsonschema.validate({'actions': [{'kind': 'delete', 'id': 'apple',
         'color': '#cc2222', 'fill_color': '#cc2222'}], 'more': False, 'response': 'Removed.'}, schema)
     assert ACTION_SCHEMA == original
     assert schema['properties']['actions']['maxItems'] == 10
+
+
+def test_four_point_polyline_is_not_sampled_as_a_bezier_curve():
+    points = [[0, 0], [100, 0], [100, 100], [200, 100]]
+    samples = stroke_mod.sample_points(points, cubic=False)
+    assert (100.0, 0.0) in samples
+    assert (100.0, 100.0) in samples
+    assert stroke_mod.sample_points(points, cubic=True) != samples
+
+
+def test_stroke_opacity_applies_to_path_and_shape():
+    import xml.etree.ElementTree as ET
+    for action in [
+        {'kind': 'line', 'points': [[10, 10], [50, 50]], 'color': '#112233', 'opacity': 0},
+        {'kind': 'rectangle', 'x': 0, 'y': 0, 'width': 40, 'height': 40,
+         'color': '#112233', 'fill': False, 'opacity': 0},
+    ]:
+        svg = ET.fromstring(render([action], grain=False))
+        strokes = [node for node in svg.iter() if node.get('stroke') == '#112233'
+                   or node.get('fill') == '#112233']
+        assert strokes
+        if action['kind'] == 'line':
+            assert any(node.tag.endswith('g') and node.get('opacity') == '0' for node in svg.iter())
+        else:
+            assert all(node.get('opacity') == '0' for node in strokes)
+
+
+@pytest.mark.parametrize('kind', ['move', 'delete', 'front', 'back'])
+def test_missing_target_edit_does_not_consume_undo_or_redo(kind):
+    from canvas.svg import Renderer
+    renderer = Renderer()
+    renderer.apply({'kind': 'rectangle', 'id': 'present', 'x': 0, 'y': 0, 'width': 10, 'height': 10})
+    renderer.apply({'kind': kind, 'id': 'missing'})
+    renderer.apply({'kind': 'undo'})
+    assert renderer.objects == []
+    renderer.apply({'kind': kind, 'id': 'missing'})
+    renderer.apply({'kind': 'redo'})
+    assert [obj['id'] for obj in renderer.objects] == ['present']
+
+
+def test_svg_export_does_not_silently_drop_eraser_strokes():
+    actions = [
+        {'kind': 'rectangle', 'x': 0, 'y': 0, 'width': 100, 'height': 100,
+         'fill': True, 'fill_color': '#ff0000'},
+        {'kind': 'erase', 'points': [[10, 10], [90, 90]], 'size': 10},
+    ]
+    with pytest.raises(ValueError, match='eraser strokes'):
+        render(actions)
+    # Undoing the eraser allows SVG export again.
+    assert '<svg ' in render(actions + [{'kind': 'undo'}])
