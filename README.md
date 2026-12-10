@@ -56,7 +56,7 @@ the CLI `--background`/`--pen-color` flags, an explicit full-canvas
 rectangle, or per-object `color`/`fill_color` override them whenever the
 image calls for a specific background or pen colour. The draw schema
 carries `theme`, `background` and `pen_color` fields for the same purpose,
-and 48 actions per pass by default (configurable to 500; 500-object document ceiling, not a quota — simple images use few) for layered,
+and 128 actions per pass by default (configurable to 500; 500-object document ceiling, not a quota — simple images use few) for layered,
 multi-pass complex paintings.
 
 Raw SVG from a model can be imported safely with `sanitize_svg`, which

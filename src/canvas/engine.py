@@ -11,7 +11,7 @@ import math
 import re
 from collections import Counter
 
-DEFAULT_ACTION_LIMIT = 48
+DEFAULT_ACTION_LIMIT = 128
 MAX_ACTIONS = 500
 MAX_OBJECTS = 500
 
@@ -184,7 +184,7 @@ primitive is only an underpainting, never a finished subject. For example, an ap
 lobed asymmetric body with a top indentation, stem, leaf, modeled light and a cast shadow, not
 one ellipse. Apply the same principle to other subjects: include the few features that make it
 read immediately, then use restrained shadow and highlight layers to give it depth.
-Use at most 48 purposeful actions per pass, and at most 31 points in each new contour.
+Use at most 128 purposeful actions per pass — a ceiling, not a quota; simple images use few actions and stop when complete, and at most 31 points in each new contour.
 Prefer 4–10 point cubic curves to dense paths. Complete valid JSON before adding more detail.
 First establish a recognizable complete draft; later passes refine it. Set more=true only when
 another pass is needed for the user's request; false when done. Compose as complex a

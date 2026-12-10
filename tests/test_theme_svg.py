@@ -24,8 +24,8 @@ def test_ensure_paint_theme_not_hardcoded_warm():
     assert ensure_paint(ELLIPSE, mood='cool')[0]['fill_color'] == '#7ca8c9'
 
 def test_action_limit_raised_and_configurable():
-    assert DEFAULT_ACTION_LIMIT == 48
-    assert build_draw_schema()['properties']['actions']['maxItems'] == 48
+    assert DEFAULT_ACTION_LIMIT == 128
+    assert build_draw_schema()['properties']['actions']['maxItems'] == 128
     assert build_draw_schema(10)['properties']['actions']['maxItems'] == 10
     with pytest.raises(ValueError):
         build_draw_schema(501)
@@ -34,7 +34,7 @@ def test_schema_theme_override_fields():
     props = build_draw_schema()['properties']
     assert props['theme']['enum'] == ['dark', 'light']
     assert 'background' in props and 'pen_color' in props
-    assert 'override' in DRAW_INSTRUCTIONS and '48' in DRAW_INSTRUCTIONS
+    assert 'override' in DRAW_INSTRUCTIONS and '128' in DRAW_INSTRUCTIONS
 
 def test_sanitize_svg_strips_active_and_external():
     dirty = ('<svg xmlns="http://www.w3.org/2000/svg" onload="x()">'
