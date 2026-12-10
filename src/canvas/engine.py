@@ -14,6 +14,28 @@ from collections import Counter
 DEFAULT_ACTION_LIMIT = 128
 MAX_ACTIONS = 500
 MAX_OBJECTS = 500
+DRAWABLE_KINDS = {'curve', 'path', 'polygon', 'erase', 'line', 'rectangle',
+                  'ellipse', 'text', 'letter', 'image'}
+EDIT_KINDS = {'select', 'move', 'delete', 'style', 'front', 'back'}
+
+
+def _assign_missing_ids(actions):
+    """Auto-assign stable ids to new drawable shapes that lack one.
+
+    Deterministic per batch (obj-1, obj-2, ... in draw order), skipping any
+    id already supplied in the batch, so loose-mode drawings stay editable
+    by id in later passes. Edit ops are untouched: they must name a target.
+    """
+    used = {a['id'] for a in actions if isinstance(a.get('id'), str) and a['id']}
+    n = 0
+    for action in actions:
+        if action.get('kind') in DRAWABLE_KINDS and not action.get('id'):
+            n += 1
+            while f'obj-{n}' in used:
+                n += 1
+            action['id'] = f'obj-{n}'
+            used.add(action['id'])
+    return actions
 
 KINDS = ['curve', 'path', 'polygon', 'erase', 'line', 'rectangle', 'ellipse',
          'text', 'letter', 'select', 'move', 'delete', 'style', 'front',
@@ -94,13 +116,16 @@ def build_draw_tool(action_limit=DEFAULT_ACTION_LIMIT, theme='dark'):
     }}
 
 
-def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, strict_geometry=True, theme='dark'):
+def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, strict_geometry=False, theme='dark'):
     """Build a drawable per-kind schema without mutating the action registry.
 
-    Both modes require the geometry needed to make a visible object. The loose
-    mode leaves paint defaults and IDs for new objects optional; strict mode
-    additionally requires stable IDs and explicit fill/stroke choices for new
-    shapes. Edit operations always require their target ID.
+    Both modes require the geometry needed to make a visible object. Loose
+    mode (the default, for drawing) leaves paint defaults and IDs for new
+    objects optional: the harness auto-assigns stable IDs in
+    validate_actions/repair_model_actions and ensure_paint fills missing
+    paint from the theme. Strict mode (strict_geometry=True, for editing and
+    eval) additionally requires stable IDs and explicit fill/stroke choices
+    for new shapes. Edit operations always require their target ID.
     """
     if not 1 <= action_limit <= MAX_ACTIONS:
         raise ValueError(f'action_limit must be 1..{MAX_ACTIONS}')
@@ -115,9 +140,8 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
     schema["required"] = ["actions", "more", "response"]
 
     variants = []
-    drawable = {"curve", "path", "polygon", "line", "erase", "rectangle",
-                "ellipse", "text", "letter", "image"}
-    edit_by_id = {"select", "move", "delete", "style", "front", "back"}
+    drawable = DRAWABLE_KINDS
+    edit_by_id = EDIT_KINDS
     for kind in base_item["properties"]["kind"]["enum"]:
         variant = copy.deepcopy(base_item)
         props = variant["properties"]
@@ -184,10 +208,11 @@ primitive is only an underpainting, never a finished subject. For example, an ap
 lobed asymmetric body with a top indentation, stem, leaf, modeled light and a cast shadow, not
 one ellipse. Apply the same principle to other subjects: include the few features that make it
 read immediately, then use restrained shadow and highlight layers to give it depth.
-Use at most 128 purposeful actions per pass — a ceiling, not a quota; simple images use few actions and stop when complete, and at most 31 points in each new contour.
+128 actions per pass is a ceiling, not a quota: use only the actions the image needs, never pad detail to fill the budget, and stop when the drawing is complete. Simple images use few actions. At most 31 points in each new contour.
 Prefer 4–10 point cubic curves to dense paths. Complete valid JSON before adding more detail.
 First establish a recognizable complete draft; later passes refine it. Set more=true only when
-another pass is needed for the user's request; false when done. Compose as complex a
+another pass is genuinely needed for the user's request; set more=false and stop as soon as
+the drawing is complete — do not keep adding actions or passes to use up the budget. Compose as complex a
 painting as the subject deserves across passes: pass 1 background and large colour
 masses, pass 2 main forms and anatomy, pass 3 shadow/highlight modelling, pass 4
 texture, atmosphere and focal detail, then an art-review pass. Layer many translucent
@@ -222,9 +247,9 @@ repeating similar geometry. Use the available output budget for a complete, vali
 
 Pick colors appropriate to the request: muted earths, botanical greens, warm skin tones,
 rose, coral, lavender, teal or jewel tones. Respect requested monochrome palettes too.
-Every visible painted object must use explicit hex colors: set fill=true and fill_color for
-filled shapes, and set color for visible outlines and text. Color is the outline/text;
-fill_color is the interior. Paint shadows
+Prefer explicit hex colors: fill=true and fill_color for filled shapes, color for visible
+outlines and text. Color is the outline/text; fill_color is the interior. Omitted paint is
+filled from the theme palette by the harness, so never stall over a missing colour. Paint shadows
 with darker/cooler hues and highlights with lighter/warmer hues from a consistent direction.
 Set fill=true, stroke=false for painted silhouettes. Use sparse outlines for line art.
 Gradient linear or radial blends fill_color to gradient_color; gradient_stops optionally
@@ -236,14 +261,16 @@ Each point is [x,y]; 1+3n points, at most 31 per new contour. Fill closes the co
 {"kind":"curve","points":[[300,400],[220,280],[270,160],[380,140],[400,240],[370,340],[300,400]],"fill":true,"stroke":false,"fill_color":"#648c55"}.
 Every curve must have exactly 4, 7, 10, …, 31 points per new contour. If unsure, use a smooth path instead.
 Path/polygon join points, smooth=true rounds corners. Polygon fills automatically.
-Give new objects short, meaningful ids so later passes can edit them; edit actions must
-reference an id from the current canvas. Include only fields that apply to the action:
+New-object ids are optional: the harness auto-assigns stable ids (obj-1, obj-2, ...) to
+shapes without one, so spend tokens on geometry and colour, not bookkeeping. Give a short
+meaningful id only when you plan to edit that object later; edit actions must reference
+an id from the current canvas. Include only fields that apply to the action:
 move needs id, dx and dy; delete/select/front/back need id; clear/undo/redo need only kind.
 For visible paint, use hex colors: fill_color for a filled interior, color for a visible
 outline or text, and both when an object has both. Use stroke=false to hide an outline.
 Rectangle/ellipse need x,y,width,height with positive dimensions; a full-canvas backdrop
 is x=0,y=0,width=1000,height=650. Use polygon for silhouette corners; curve points are
-cubic controls. Filled shapes should provide fill and stroke explicitly when requested.
+cubic controls. Fill/stroke choices are optional when drawing; defaults apply.
 Line uses two points. Rectangle/ellipse use x,y,width,height. Keep all geometry in bounds,
 usually inside x=35..965, y=30..620, except an intentional full-canvas background.
 A portrait needs a coherent head, neck and shoulders, paired eyes/brows, nose and mouth;
@@ -252,7 +279,7 @@ an animal needs attached limbs/ears/tail; flowers need connected stems/leaves an
 Text uses x,y as top left, size, color, text, font (sans, serif, mono, handwritten).
 Actually draw requested words with text actions, not just the response field. Do not add
 captions or a letter page unless asked. Letter is for longer writing with margin and line_height.
-Give meaningful unique ids. Style edits an id's paint; select/move(dx,dy)/delete and front/back
+Style edits an id's paint; select/move(dx,dy)/delete and front/back
 edit objects. Preserve existing work unless asked to clear it. Current objects may be
 summarized: omitted geometry is still on the canvas. Never recreate the whole page to edit one part.
 For an existing id "leaf", recolor it with {"kind":"style","id":"leaf","fill_color":"#75b987"};
@@ -354,11 +381,13 @@ def validate_actions(actions, *, allow_image_layers=False):
             item['height'] = height
             item['x'] = max(0, min(item['x'], 1000 - width))
             item['y'] = max(0, min(item['y'], 650 - height))
+        if action['kind'] in EDIT_KINDS and not item.get('id'):
+            raise ValueError(f"{action['kind']} requires a target id")
         result.append(item)
         validator = _KIND_VALIDATORS.get(action['kind'])
         if validator:
             validator(action, result[-1], allow_image_layers=allow_image_layers)
-    return result
+    return _assign_missing_ids(result)
 
 
 def repair_model_actions(actions):
@@ -402,7 +431,7 @@ def repair_model_actions(actions):
         except Exception:
             pass
         else:
-            repaired.append(original)
+            repaired.append(dict(original))
             continue
 
         action = copy.deepcopy(original)
@@ -467,7 +496,7 @@ def repair_model_actions(actions):
         except Exception:
             continue
         repaired.extend(normalized)
-    return repaired
+    return _assign_missing_ids(repaired)
 
 
 def canvas_context(objects, selected=None, max_chars=3600):

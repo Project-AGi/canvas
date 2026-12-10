@@ -1,5 +1,5 @@
 import pytest
-from canvas import render, validate_actions, build_draw_schema, sanitize_svg, THEMES
+from canvas import render, validate_actions, repair_model_actions, build_draw_schema, sanitize_svg, THEMES
 from canvas.palette import ensure_paint
 from canvas.engine import DRAW_INSTRUCTIONS, DEFAULT_ACTION_LIMIT
 
@@ -73,3 +73,48 @@ def test_500_action_ceiling_and_routing():
     assert len(validate_actions(many))==500
     for word in ('Medium routing','sanitize_svg','MOSS','ceiling, not a quota'):
         assert word in DRAW_INSTRUCTIONS
+
+
+def _variant(schema, kind):
+    return next(v for v in schema['properties']['actions']['items']['anyOf']
+                if v['properties']['kind']['enum'] == [kind])
+
+def test_loose_is_default_drawing_mode():
+    loose = build_draw_schema()
+    ellipse = _variant(loose, 'ellipse')['required']
+    assert 'id' not in ellipse and 'fill' not in ellipse and 'stroke' not in ellipse
+    # edit ops still require a target id even when loose
+    assert 'id' in _variant(loose, 'delete')['required']
+    assert 'id' in _variant(loose, 'move')['required']
+    # strict remains available for editing/eval
+    strict = build_draw_schema(strict_geometry=True)
+    sellipse = _variant(strict, 'ellipse')['required']
+    assert 'id' in sellipse and 'fill' in sellipse and 'stroke' in sellipse
+
+def test_auto_ids_assigned_stable_and_collision_free():
+    actions = [
+        {'kind': 'ellipse', 'x': 0, 'y': 0, 'width': 10, 'height': 10},
+        {'kind': 'rectangle', 'id': 'obj-2', 'x': 0, 'y': 0, 'width': 10, 'height': 10},
+        {'kind': 'polygon', 'points': [[0, 0], [10, 0], [5, 10]]},
+        {'kind': 'text', 'x': 1, 'y': 1, 'text': 'hi'},
+    ]
+    out = validate_actions(actions)
+    assert [a['id'] for a in out] == ['obj-1', 'obj-2', 'obj-3', 'obj-4']
+    assert 'id' not in actions[0]  # caller input not mutated by validate
+    repaired = repair_model_actions([dict(actions[0]), dict(actions[2])])
+    assert [a['id'] for a in repaired] == ['obj-1', 'obj-2']
+
+def test_edit_ops_require_id_in_validate():
+    for kind in ('select', 'move', 'delete', 'style', 'front', 'back'):
+        with pytest.raises(ValueError):
+            validate_actions([{'kind': kind}])
+    assert validate_actions([{'kind': 'delete', 'id': 'obj-1'}])[0]['id'] == 'obj-1'
+
+def test_loose_paint_defaults_and_stop_prompt():
+    # no id, no colours: harness ids + theme paint make it visible/editable
+    out = validate_actions([{'kind': 'ellipse', 'x': 0, 'y': 0, 'width': 10, 'height': 10}])
+    painted = ensure_paint(out)
+    assert painted[0]['id'] == 'obj-1' and painted[0]['fill_color']
+    for phrase in ('ceiling, not a quota', 'never pad', 'more=false',
+                   'stop as soon as', 'auto-assigns stable ids'):
+        assert phrase in DRAW_INSTRUCTIONS

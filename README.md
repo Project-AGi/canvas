@@ -38,11 +38,17 @@ paper grain overlay. Invalid input returns exit status 2 with an error on stderr
 The same commands are available as `python -m canvas.cli`.
 
 
-The production drawing adapter and eval share `build_draw_schema`. Both strict
-and loose schemas require the geometry needed to draw each action. Strict mode
-also requires stable IDs and explicit fill/stroke choices for shapes; loose mode
-allows IDs and paint values on new objects to be omitted. Edit operations always
-require a target ID, and any supplied colors must be hex. `DRAW_TOOL` remains the
+The production drawing adapter and eval share `build_draw_schema`. Drawing
+defaults to loose mode (`strict_geometry=False`): only geometry is required,
+IDs and paint on new objects may be omitted — the harness auto-assigns stable
+IDs (`obj-1`, `obj-2`, ...) in `validate_actions`/`repair_model_actions` and
+`ensure_paint` fills missing paint from the theme, so loose drawings stay
+editable by ID in later passes. Strict mode (`strict_geometry=True`, for
+editing and eval) also requires stable IDs and explicit fill/stroke choices
+for shapes. Edit operations always require a target ID in both modes, and any
+supplied colors must be hex. 128 actions per pass is a ceiling, not a quota:
+the prompt tells the model to use only the actions the image needs, never pad
+to fill the budget, and set `more=false` and stop when the drawing is complete. `DRAW_TOOL` remains the
 extensible action-language definition for clients that build their own schema.
 Install test dependencies with
 `pip install -e '.[test]'` and run `pytest`.

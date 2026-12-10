@@ -60,7 +60,7 @@ def test_poison_action_does_not_discard_valid_shapes():
 def test_repaired_line_and_oversized_batch():
     actions = [{'kind': 'line', 'x': 10, 'y': 20, 'dx': 30, 'dy': 40}]
     assert repair_model_actions(actions)[0]['points'] == [[10, 20], [40, 60]]
-    assert repair_model_actions(actions * 101) == []
+    assert repair_model_actions(actions * 501) == []
 
 
 def test_polygon_auto_fill_survives_validation():
@@ -254,7 +254,7 @@ def test_production_geometry_schema_rejects_missing_geometry_and_invalid_paints(
     import jsonschema
     from canvas.engine import build_draw_schema, ACTION_SCHEMA
     original = copy.deepcopy(ACTION_SCHEMA)
-    schema = build_draw_schema(10)
+    schema = build_draw_schema(10, strict_geometry=True)
     action = {'kind': 'ellipse', 'id': 'apple', 'color': '#cc2222',
               'fill_color': '#cc2222', 'x': 100, 'y': 100, 'width': 200,
               'height': 180, 'fill': True, 'stroke': False}
