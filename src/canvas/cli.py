@@ -29,11 +29,15 @@ def main(argv=None):
         subparser.add_argument("-o", "--output", default="-", help="output file (default: stdout)")
         if command == "render":
             subparser.add_argument("--no-grain", action="store_true", help="omit the paper grain overlay")
+            subparser.add_argument("--theme", choices=("dark", "light"), default="dark",
+                                   help="dark: black background, mint pen; light: white, warm orange")
+            subparser.add_argument("--background", help="explicit background #RRGGBB, overrides theme")
+            subparser.add_argument("--pen-color", help="explicit default pen #RRGGBB, overrides theme")
     args = parser.parse_args(argv)
     try:
         actions = read_actions(args.input)
         if args.command == "render":
-            output = render(actions, validate=False, grain=not args.no_grain)
+            output = render(actions, validate=False, grain=not args.no_grain, theme=args.theme, background=args.background, pen_color=args.pen_color)
         else:
             output = json.dumps(actions, ensure_ascii=False, indent=2)
         if args.output == "-":

@@ -11,6 +11,9 @@ import math
 import re
 from collections import Counter
 
+DEFAULT_ACTION_LIMIT = 48
+MAX_ACTIONS = 100
+
 KINDS = ['curve', 'path', 'polygon', 'erase', 'line', 'rectangle', 'ellipse',
          'text', 'letter', 'select', 'move', 'delete', 'style', 'front',
          'back', 'clear', 'undo', 'redo']
@@ -74,20 +77,23 @@ def register_action_kind(name, *, properties=None, validator=None):
         _KIND_VALIDATORS[name] = validator
 
 
-def build_draw_tool():
+def build_draw_tool(action_limit=DEFAULT_ACTION_LIMIT, theme='dark'):
     """The canvas_draw tool schema, reflecting currently registered kinds."""
     return {'type': 'function', 'function': {
         'name': 'canvas_draw',
         'description': 'Draw or edit the shared canvas. Actions replay in order for the user.',
         'parameters': {'type': 'object', 'properties': {
-            'actions': {'type': 'array', 'items': ACTION_SCHEMA, 'maxItems': 16},
+            'actions': {'type': 'array', 'items': ACTION_SCHEMA, 'maxItems': action_limit},
+            'theme': {'type': 'string', 'enum': ['dark', 'light'], 'default': theme, 'description': 'dark=black background, mint default pen; light=white background, warm orange default pen. Defaults only.'},
+            'background': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$', 'description': 'Explicit background #RRGGBB. Set whenever the image calls for a specific background (white snow scene, black night, etc.); overrides theme.'},
+            'pen_color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$', 'description': 'Explicit default pen #RRGGBB. Set whenever the image calls for a specific pen/ink colour; overrides theme pen. Per-object color still wins.'},
             'more': {'type': 'boolean', 'description': 'True only if another small pass is needed to finish this request'},
             'response': {'type': 'string', 'description': 'A short, friendly sentence to show beside the drawing.'},
         }, 'required': ['actions', 'response'], 'additionalProperties': False},
     }}
 
 
-def build_draw_schema(action_limit=16, allow_paints=False, strict_geometry=True):
+def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, strict_geometry=True, theme='dark'):
     """Build a drawable per-kind schema without mutating the action registry.
 
     Both modes require the geometry needed to make a visible object. The loose
@@ -95,7 +101,9 @@ def build_draw_schema(action_limit=16, allow_paints=False, strict_geometry=True)
     additionally requires stable IDs and explicit fill/stroke choices for new
     shapes. Edit operations always require their target ID.
     """
-    schema = copy.deepcopy(build_draw_tool()["function"]["parameters"])
+    if not 1 <= action_limit <= MAX_ACTIONS:
+        raise ValueError(f'action_limit must be 1..{MAX_ACTIONS}')
+    schema = copy.deepcopy(build_draw_tool(action_limit, theme)["function"]["parameters"])
     schema["properties"]["actions"]["maxItems"] = action_limit
     base_item = schema["properties"]["actions"]["items"]
     if not allow_paints:
@@ -175,15 +183,24 @@ primitive is only an underpainting, never a finished subject. For example, an ap
 lobed asymmetric body with a top indentation, stem, leaf, modeled light and a cast shadow, not
 one ellipse. Apply the same principle to other subjects: include the few features that make it
 read immediately, then use restrained shadow and highlight layers to give it depth.
-Use at most 16 purposeful actions per pass, and at most 31 points in each new contour.
+Use at most 48 purposeful actions per pass, and at most 31 points in each new contour.
 Prefer 4–10 point cubic curves to dense paths. Complete valid JSON before adding more detail.
 First establish a recognizable complete draft; later passes refine it. Set more=true only when
-another pass is needed for the user's request; false when done. There are at most four passes.
+another pass is needed for the user's request; false when done. Compose as complex a
+painting as the subject deserves across passes: pass 1 background and large colour
+masses, pass 2 main forms and anatomy, pass 3 shadow/highlight modelling, pass 4
+texture, atmosphere and focal detail, then an art-review pass. Layer many translucent
+shapes for depth instead of stopping at a flat icon.
 If you use an opaque full-canvas background, it must be the first action of the first pass. Never
 add another full-canvas cover during refinement. Do not add text, labels, captions or commentary
 to the canvas unless the user explicitly asks for writing; keep your prose in response instead.
-The canvas is already white, so do not spend an action drawing a white or off-white background
-unless the user requests a background. Never return an apology, restart announcement or plan
+Theme defaults only: dark theme starts black with a mint pen, light theme starts
+white with a warm orange pen. If the image itself calls for a different background
+or pen colour, you must override: set background and/or pen_color explicitly (white
+for snow/paper/daylight scenes even in dark theme, black for night/space even in
+light theme, the named ink colour for a pen), or draw an opaque full-canvas
+rectangle first in that colour. Never let the theme default fight the subject, and
+never spend an action repainting the background in the colour it already is. Never return an apology, restart announcement or plan
 without the corrective actions that carry it out in the same tool call.
 When a later pass includes a rendered screenshot, perform an art-review pass even if the draft
 is recognizable: inspect silhouette, proportions, overlap, spacing, palette, lighting and focal
@@ -309,12 +326,14 @@ def validate_actions(actions, *, allow_image_layers=False):
                     raise ValueError('Invalid point')
                 item['points'].append([max(0, min(1000, point[0])), max(0, min(650, point[1]))])
         if action['kind'] in ('rectangle', 'ellipse'):
+            if item.get('width', 0) <= 0 or item.get('height', 0) <= 0:
+                raise ValueError('Rectangle/ellipse need positive width and height')
             width = min(item.get('width', 0), 1000)
             height = min(item.get('height', 0), 650)
             item['width'] = width
             item['height'] = height
-            item['x'] = min(item.get('x', 0), 1000 - width)
-            item['y'] = min(item.get('y', 0), 650 - height)
+            item['x'] = max(0, min(item.get('x', 0), 1000 - width))
+            item['y'] = max(0, min(item.get('y', 0), 650 - height))
         if action['kind'] == 'letter':
             item.setdefault('x', 270)
             item.setdefault('y', 20)
@@ -324,8 +343,8 @@ def validate_actions(actions, *, allow_image_layers=False):
             height = min(item['height'], 650)
             item['width'] = width
             item['height'] = height
-            item['x'] = min(item['x'], 1000 - width)
-            item['y'] = min(item['y'], 650 - height)
+            item['x'] = max(0, min(item['x'], 1000 - width))
+            item['y'] = max(0, min(item['y'], 650 - height))
         result.append(item)
         validator = _KIND_VALIDATORS.get(action['kind'])
         if validator:
@@ -457,7 +476,7 @@ def canvas_context(objects, selected=None, max_chars=3600):
     for index, obj in ordered:
         summary = {key: obj[key] for key in ('id', 'kind', 'color', 'fill_color', 'opacity') if key in obj}
         summary['layer'] = index
-        if 'points' in obj:
+        if obj.get('points'):
             xs, ys = zip(*obj['points'])
             summary['bounds'] = [round(min(xs), 1), round(min(ys), 1),
                                  round(max(xs) - min(xs), 1), round(max(ys) - min(ys), 1)]
@@ -490,11 +509,11 @@ def drawing_history(messages, max_chars=1800):
     """Keep recent dialogue; old raw canvas plans must not consume the drawing context."""
     kept, used = [], 0
     for message in reversed(messages):
-        content = message['content']
+        content = message.get('content', '')
         # Canvas requests already have the authoritative current document and render.
         # Replaying an earlier failed plan biases the model toward repeating its errors,
         # so the raw geometry is dropped but the prose and the user's context are kept.
-        if message['role'] == 'assistant' and (
+        if message.get('role') == 'assistant' and (
                 'canvas actions (playback not confirmed)' in content
                 or 'Artwork summary:' in content):
             content = _summarize_canvas_plan(content)
@@ -502,7 +521,7 @@ def drawing_history(messages, max_chars=1800):
             content = content[:1000] + ' [earlier message shortened]'
         if used + len(content) > max_chars:
             break
-        kept.append({'role': message['role'], 'content': content})
+        kept.append({'role': message.get('role'), 'content': content})
         used += len(content)
     # Truncating by size can leave one half of an exchange; some chat templates
     # reject repeated roles or a history that ends with a user before the new

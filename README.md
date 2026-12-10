@@ -46,3 +46,22 @@ require a target ID, and any supplied colors must be hex. `DRAW_TOOL` remains th
 extensible action-language definition for clients that build their own schema.
 Install test dependencies with
 `pip install -e '.[test]'` and run `pytest`.
+
+## Themes
+
+Dark is the default: black background, mint default pen. Light: white
+background, warm orange pen (`canvas render --theme light`). These are
+defaults only — `render(..., background='#ffffff', pen_color='#cc2222')`,
+the CLI `--background`/`--pen-color` flags, an explicit full-canvas
+rectangle, or per-object `color`/`fill_color` override them whenever the
+image calls for a specific background or pen colour. The draw schema
+carries `theme`, `background` and `pen_color` fields for the same purpose,
+and up to 48 actions per pass (configurable, max 100) for layered,
+multi-pass complex paintings.
+
+Raw SVG from a model can be imported safely with `sanitize_svg`, which
+keeps drawing elements and internal gradient references while stripping
+scripts, event handlers, foreignObject, images and external references.
+
+A raster backend such as MOSS-Image (5B DiT, layout-JSON) belongs beside
+this vector canvas as an optional image layer, not copied into it.

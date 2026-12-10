@@ -19,6 +19,17 @@ SPREADS = {
 }
 
 # A few curated palettes for mood-based starts (fill colors).
+THEMES = {
+    'dark': {'background': '#000000', 'pen': '#7be0b8',
+             'palette': ('#7be0b8', '#2c6b5a', '#e8b4c8', '#3a5a8c', '#c9a03a')},
+    'light': {'background': '#ffffff', 'pen': '#d97862',
+              'palette': ('#e8a87c', '#d97862', '#f2d5a0', '#8c5a48', '#423731')},
+}
+DEFAULT_THEME = 'dark'
+
+def theme_spec(theme=None):
+    return THEMES.get((theme or DEFAULT_THEME).strip().lower(), THEMES[DEFAULT_THEME])
+
 MOODS = {
     'warm':      ('#e8a87c', '#d97862', '#f2d5a0', '#8c5a48', '#423731'),
     'cool':      ('#7ca8c9', '#5b7fa6', '#a3c4d9', '#46608c', '#2c3550'),
@@ -89,14 +100,16 @@ def harmonize_actions(actions, scheme='balanced'):
     return out
 
 
-def ensure_paint(actions, mood='warm'):
+def ensure_paint(actions, mood=None, theme=DEFAULT_THEME):
     """Guarantee visible paint: fill missing fill_color/color from a mood palette.
 
     Small models often omit colors entirely, which renders as nothing.  This
     is the renderer's beauty floor: an unfilled shape still becomes a finished
     colored mass, cycled through the mood palette in draw order.
     """
-    colors = MOODS.get(mood, MOODS['warm'])
+    spec = theme_spec(theme)
+    colors = MOODS.get(mood, spec['palette']) if mood else spec['palette']
+    pen = spec['pen']
     out = []
     index = 0
     for action in actions:
@@ -110,7 +123,7 @@ def ensure_paint(actions, mood='warm'):
             wants_outline = (action.get('stroke') is not False
                              and ('points' in action or kind in ('rectangle', 'ellipse', 'text')))
             if wants_outline and not action.get('color'):
-                action['color'] = colors[(index + 2) % len(colors)]
+                action['color'] = pen
         out.append(action)
     return out
 
