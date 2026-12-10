@@ -62,8 +62,12 @@ def _path_from_points(points, kind, smooth):
 class Renderer:
     """Replays actions onto an ordered object list, then emits SVG."""
 
-    def __init__(self, background='#ffffff'):
-        self.background = background
+    def __init__(self, background=None, theme='dark', pen_color=None):
+        from .palette import theme_spec
+        spec = theme_spec(theme)
+        self.theme = theme
+        self.background = background or spec['background']
+        self.pen_color = pen_color or spec['pen']
         self.objects = []      # ordered list of normalized action dicts
         self._undo = []
         self._redo = []
@@ -140,8 +144,8 @@ class Renderer:
             return
         if kind == 'erase':
             self._snapshot()
-            self.objects.append({**action, 'fill_color': self.background,
-                                 'fill': True, 'stroke': False})
+            self.objects.append({**action, 'kind': 'path', 'fill_color': self.background,
+                                 'color': self.background, 'fill': True, 'stroke': True})
             return
         # a new drawn object
         self._snapshot()
@@ -177,7 +181,7 @@ class Renderer:
 
     def _paint(self, obj):
         fill = obj.get('fill', obj['kind'] == 'polygon')
-        fill_color = obj.get('fill_color') if fill else 'none'
+        fill_color = (obj.get('fill_color') or self.pen_color) if fill else 'none'
         opacity = _fmt(float(obj.get('opacity', 1)))
         stroke_color = obj.get('color') if obj.get('stroke') is not False else None
         return fill, fill_color, opacity, stroke_color
@@ -186,7 +190,7 @@ class Renderer:
         """Emit the outline of a stroked open path according to its brush."""
         brush = obj.get('brush', 'ink')
         size = max(1.0, float(obj.get('size', 6)))
-        color = obj.get('color', '#333333')
+        color = obj.get('color') or self.pen_color
         if brush == 'ink' and obj['kind'] in ('curve', 'path', 'line'):
             outline = _stroke.taper_outline(obj['points'], base=size, cubic=obj['kind'] == 'curve')
             od = _path_from_points(outline, 'polygon', False)
@@ -224,7 +228,7 @@ class Renderer:
             font = _FONT_STACKS[obj.get('font', 'sans')]
             parts.append(f'<text x="{_fmt(obj.get("x", 0))}" y="{_fmt(obj.get("y", 0) + float(obj.get("size", 24)) * 0.8)}"'
                          f' font-family="{font}" font-size="{_fmt(obj.get("size", 24))}"'
-                         f' fill="{obj.get("color", "#333333")}" opacity="{opacity}">'
+                         f' fill="{obj.get('color') or self.pen_color}" opacity="{opacity}">'
                          f'{_esc(obj.get("text", ""))}</text>')
         elif kind == 'letter':
             page_x, page_y = float(obj.get('x', 270)), float(obj.get('y', 20))
@@ -233,10 +237,10 @@ class Renderer:
             line_height = float(obj.get('line_height', 1.5))
             size = float(obj.get('size', 20))
             font = _FONT_STACKS[obj.get('font', 'serif')]
-            color = obj.get('color', '#333333')
+            color = obj.get('color') or self.pen_color
             align = {'left': 'start', 'center': 'middle', 'right': 'end'}[obj.get('align', 'left')]
             tx = page_x + margin if align == 'start' else page_x + pw / 2 if align == 'middle' else page_x + pw - margin
-            parts.append(f'<rect x="{_fmt(page_x)}" y="{_fmt(page_y)}" width="{_fmt(pw)}" height="{_fmt(ph)}" fill="#fffdf5" stroke="#d8d4c8"/>')
+            parts.append(f'<rect x="{_fmt(page_x)}" y="{_fmt(page_y)}" width="{_fmt(pw)}" height="{_fmt(ph)}" fill="{self.background}" stroke="{self.pen_color}"/>')
             for i, line in enumerate(str(obj.get('text', '')).split('\n')):
                 ty = page_y + margin + size * 0.8 + i * size * line_height
                 parts.append(f'<text x="{_fmt(tx)}" y="{_fmt(ty)}" text-anchor="{align}" font-family="{font}" font-size="{_fmt(size)}" fill="{color}">{_esc(line)}</text>')
@@ -251,8 +255,6 @@ class Renderer:
         return ''.join(parts)
 
     def to_svg(self, grain=True):
-        if any(obj['kind'] == 'erase' for obj in self.objects):
-            raise ValueError('SVG export cannot preserve eraser strokes; export as PNG instead')
         defs = self._defs()
         body = [f'<rect x="0" y="0" width="{W}" height="{H}" fill="{self.background}"/>']
         for obj in self.objects:
@@ -270,7 +272,7 @@ def _esc(text):
             .replace('>', '&gt;'))
 
 
-def render(actions, *, grain=True, validate=True, ensure_paint=True):
+def render(actions, *, grain=True, validate=True, ensure_paint=True, theme='dark', background=None, pen_color=None, mood=None):
     """Validate (default) then replay an action list into an SVG string.
 
     ensure_paint: fill missing colors from a mood palette so nothing renders
@@ -281,8 +283,8 @@ def render(actions, *, grain=True, validate=True, ensure_paint=True):
         actions = validate_actions(actions)
     if ensure_paint:
         from .palette import ensure_paint
-        actions = ensure_paint(actions)
-    renderer = Renderer()
+        actions = ensure_paint(actions, mood=mood, theme=theme)
+    renderer = Renderer(background=background, theme=theme, pen_color=pen_color)
     for action in actions:
         renderer.apply(action)
     return renderer.to_svg(grain=grain)

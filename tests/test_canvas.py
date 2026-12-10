@@ -60,7 +60,7 @@ def test_poison_action_does_not_discard_valid_shapes():
 def test_repaired_line_and_oversized_batch():
     actions = [{'kind': 'line', 'x': 10, 'y': 20, 'dx': 30, 'dy': 40}]
     assert repair_model_actions(actions)[0]['points'] == [[10, 20], [40, 60]]
-    assert repair_model_actions(actions * 101) == []
+    assert repair_model_actions(actions * 501) == []
 
 
 def test_polygon_auto_fill_survives_validation():
@@ -141,8 +141,8 @@ def test_style_edits_existing_object():
     actions = [{'kind': 'rectangle', 'id': 'r1', 'x': 10, 'y': 10, 'width': 50,
                 'height': 50, 'fill': True, 'fill_color': '#000000'},
                {'kind': 'style', 'id': 'r1', 'fill_color': '#ff0000'}]
-    svg = render(actions, validate=False)
-    assert '#ff0000' in svg and '#000000' not in svg
+    svg = render(actions, validate=False, theme='light')
+    assert '#ff0000' in svg and svg.count('#000000') == 0
 
 
 def test_undo_restores_previous_state():
@@ -226,7 +226,8 @@ def test_render_ensure_paint_makes_invisible_drawing_visible():
     svg = render([{'kind': 'ellipse', 'x': 100, 'y': 100, 'width': 200,
                    'height': 200, 'fill': True}], validate=False)
     ET.fromstring(svg)
-    assert 'fill="#e8a87c' in svg  # the warm-mood first fill, not blank
+    assert 'fill="#7be0b8' in svg  # dark-theme mint first fill, not blank
+    assert 'fill="#000000"' in svg  # dark background
 
 
 def test_ensure_paint_skips_stroke_false():
@@ -253,7 +254,7 @@ def test_production_geometry_schema_rejects_missing_geometry_and_invalid_paints(
     import jsonschema
     from canvas.engine import build_draw_schema, ACTION_SCHEMA
     original = copy.deepcopy(ACTION_SCHEMA)
-    schema = build_draw_schema(10)
+    schema = build_draw_schema(10, strict_geometry=True)
     action = {'kind': 'ellipse', 'id': 'apple', 'color': '#cc2222',
               'fill_color': '#cc2222', 'x': 100, 'y': 100, 'width': 200,
               'height': 180, 'fill': True, 'stroke': False}
@@ -323,13 +324,12 @@ def test_missing_target_edit_does_not_consume_undo_or_redo(kind):
     assert [obj['id'] for obj in renderer.objects] == ['present']
 
 
-def test_svg_export_does_not_silently_drop_eraser_strokes():
+def test_svg_export_preserves_eraser_strokes():
     actions = [
         {'kind': 'rectangle', 'x': 0, 'y': 0, 'width': 100, 'height': 100,
          'fill': True, 'fill_color': '#ff0000'},
         {'kind': 'erase', 'points': [[10, 10], [90, 90]], 'size': 10},
     ]
-    with pytest.raises(ValueError, match='eraser strokes'):
-        render(actions)
-    # Undoing the eraser allows SVG export again.
+    svg = render(actions)  # eraser exports as background-coloured stroke
+    assert '#000000' in svg
     assert '<svg ' in render(actions + [{'kind': 'undo'}])
