@@ -28,7 +28,7 @@ def test_action_limit_raised_and_configurable():
     assert build_draw_schema()['properties']['actions']['maxItems'] == 48
     assert build_draw_schema(10)['properties']['actions']['maxItems'] == 10
     with pytest.raises(ValueError):
-        build_draw_schema(101)
+        build_draw_schema(501)
 
 def test_schema_theme_override_fields():
     props = build_draw_schema()['properties']
@@ -66,3 +66,10 @@ def test_fill_none_not_rendered():
     svg = render([{'kind': 'polygon', 'points': [[0,0],[10,0],[5,10]], 'fill': True}],
                  validate=False, ensure_paint=False)
     assert 'fill="None"' not in svg
+
+def test_500_action_ceiling_and_routing():
+    assert build_draw_schema(500)['properties']['actions']['maxItems'] == 500
+    many=[{'kind':'ellipse','x':i%900,'y':i%600,'width':5,'height':5,'fill':True,'fill_color':'#7be0b8'} for i in range(500)]
+    assert len(validate_actions(many))==500
+    for word in ('Medium routing','sanitize_svg','MOSS','ceiling, not a quota'):
+        assert word in DRAW_INSTRUCTIONS

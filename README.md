@@ -56,7 +56,7 @@ the CLI `--background`/`--pen-color` flags, an explicit full-canvas
 rectangle, or per-object `color`/`fill_color` override them whenever the
 image calls for a specific background or pen colour. The draw schema
 carries `theme`, `background` and `pen_color` fields for the same purpose,
-and up to 48 actions per pass (configurable, max 100) for layered,
+and 48 actions per pass by default (configurable to 500; 500-object document ceiling, not a quota — simple images use few) for layered,
 multi-pass complex paintings.
 
 Raw SVG from a model can be imported safely with `sanitize_svg`, which
@@ -65,3 +65,10 @@ scripts, event handlers, foreignObject, images and external references.
 
 A raster backend such as MOSS-Image (5B DiT, layout-JSON) belongs beside
 this vector canvas as an optional image layer, not copied into it.
+
+Medium routing: canvas polygons/curves by default for editable illustration,
+diagrams and icons; raw SVG via `sanitize_svg` when SVG is supplied or precise
+paths/text/gradients matter; MOSS raster paint for photoreal, texture,
+painterly work, person likeness or complex scenes, with optional canvas
+overlay afterwards. Grace back-end runs 128K ctx q4 KV, so 500 actions fit
+across passes (caller max_tokens still applies).

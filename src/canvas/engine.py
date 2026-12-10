@@ -12,7 +12,8 @@ import re
 from collections import Counter
 
 DEFAULT_ACTION_LIMIT = 48
-MAX_ACTIONS = 100
+MAX_ACTIONS = 500
+MAX_OBJECTS = 500
 
 KINDS = ['curve', 'path', 'polygon', 'erase', 'line', 'rectangle', 'ellipse',
          'text', 'letter', 'select', 'move', 'delete', 'style', 'front',
@@ -194,6 +195,14 @@ shapes for depth instead of stopping at a flat icon.
 If you use an opaque full-canvas background, it must be the first action of the first pass. Never
 add another full-canvas cover during refinement. Do not add text, labels, captions or commentary
 to the canvas unless the user explicitly asks for writing; keep your prose in response instead.
+Medium routing: default to canvas actions (polygons/curves/shapes) for editable
+illustration, diagrams, icons, charts and anything Grace may later move, recolor or
+delete by id. Use raw SVG import (sanitize_svg) when the model or an external source
+already provides SVG, or precise paths, text-on-path, gradients or icon geometry matter
+more than per-object editing. Use paint/MOSS raster for photoreal, texture, painterly
+brushwork, person likeness or a complex scene polygons cannot carry; then optionally
+overlay canvas actions (labels, highlights, frame) on the raster. Do not rasterize a
+diagram or icon, and do not force photoreal detail into hundreds of polygons.
 Theme defaults only: dark theme starts black with a mint pen, light theme starts
 white with a warm orange pen. If the image itself calls for a different background
 or pen colour, you must override: set background and/or pen_color explicitly (white
@@ -207,7 +216,7 @@ is recognizable: inspect silhouette, proportions, overlap, spacing, palette, lig
 point. Remove or replace stray marks and malformed shapes. Use delete/move/style on supplied ids,
 then add only the shapes needed to make the image read as intentional finished artwork.
 Earlier passes are already prepared: do not repeat their actions, clear them, or reuse their ids
-for new objects. Use supplied ids to edit existing shapes. Max 100 objects in the document.
+for new objects. Use supplied ids to edit existing shapes. Max 500 objects in the document; 500 is a ceiling, not a quota — simple images use only the few actions they need.
 Keep the plan compact: prefer one clean filled contour over many tiny strokes, and avoid
 repeating similar geometry. Use the available output budget for a complete, valid tool call.
 
@@ -257,8 +266,8 @@ vision; never claim visual inspection or photorealistic image generation. Return
 natural response alongside the actions.'''
 
 def validate_actions(actions, *, allow_image_layers=False):
-    if not isinstance(actions, list) or not 1 <= len(actions) <= 100:
-        raise ValueError('Expected 1 to 100 canvas actions')
+    if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
+        raise ValueError(f'Expected 1 to {MAX_ACTIONS} canvas actions')
     result = []
     for action in actions:
         if not isinstance(action, dict) or action.get('kind') not in KINDS:
@@ -360,7 +369,7 @@ def repair_model_actions(actions):
     still fail validation are dropped. The public action-count limit remains
     strict so oversized model dumps are not silently truncated into drawings.
     """
-    if not isinstance(actions, list) or not 1 <= len(actions) <= 100:
+    if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
         return []
 
     repaired = []
