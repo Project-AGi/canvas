@@ -1,7 +1,7 @@
 """v3 painting studio: director plan, worker assignment, merge.
 
 No LLM call lives here — this is the plan data model and the harness merge.
-The art-director (Qwen4, per DRAW_INSTRUCTIONS) plans the composition and
+The art-director (AIVA's backend agentic model, per DRAW_INSTRUCTIONS) plans the composition and
 assigns regions/layers to three workers; each worker only emits its own
 toolset inside its assigned region; the harness merges in layer order.
 

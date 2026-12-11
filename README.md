@@ -99,7 +99,7 @@ action carries a `layer` field (`raster`|`shapes`|`svg`, default `shapes`).
   `replay()` to SVG, `replay_png()` to PNG, and JSON project files
   `{version: 3, brief, plan, ops, attribution}` via `save`/`load`.
 
-`DRAW_INSTRUCTIONS` carries the v3 studio section: the Qwen4 art-director
+`DRAW_INSTRUCTIONS` carries the v3 studio section: AIVA's backend agentic model
 plans the composition, assigns regions/layers to the three workers, workers
 only emit their toolset inside their region, the harness merges; 128 actions
 per pass is a ceiling, not a quota — stop when the painting is complete.
@@ -119,5 +119,5 @@ Medium routing: canvas polygons/curves by default for editable illustration,
 diagrams and icons; raw SVG via `sanitize_svg` when SVG is supplied or precise
 paths/text/gradients matter; MOSS raster paint for photoreal, texture,
 painterly work, person likeness or complex scenes, with optional canvas
-overlay afterwards. Grace back-end runs 128K ctx q4 KV, so 500 actions fit
+overlay afterwards. AIVA's backend agentic model runs 128K ctx q4 KV, so 500 actions fit
 across passes (caller max_tokens still applies).
