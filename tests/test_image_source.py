@@ -141,9 +141,10 @@ def test_schema_hides_image_without_paints():
 
 
 # ------------------------------------------------------------------- moss --
-def test_moss_missing_is_graceful_unavailable():
-    # imaging is not installed in this environment; resolution must fail
-    # with MossUnavailableError, never an import traceback.
+def test_moss_missing_is_graceful_unavailable(monkeypatch):
+    # Force the engine binary to be absent: resolution must fail with
+    # MossUnavailableError, never an import traceback.
+    monkeypatch.setenv('MOSS_PAINT_SERVER_BIN', '/nonexistent/moss-server')
     action = validate_actions([{'kind': 'image', 'source': 'moss',
                                 'prompt': 'a red apple',
                                 'width': 100, 'height': 100}])[0]
@@ -335,7 +336,8 @@ def test_cli_file_import_end_to_end(tmp_path, capsys):
     assert 'data:image/png;base64,' in render(payload['actions'])
 
 
-def test_cli_moss_missing_exits_2(capsys):
+def test_cli_moss_missing_exits_2(monkeypatch, capsys):
+    monkeypatch.setenv('MOSS_PAINT_SERVER_BIN', '/nonexistent/moss-server')
     with pytest.raises(SystemExit) as error:
         main(['image', '--source', 'moss', '--prompt', 'a red apple'])
     assert error.value.code == 2
