@@ -12,6 +12,7 @@ features (soft blur, chalk texture, true erase) degrade to that outline.
 import base64
 import io
 import math
+import os
 
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
@@ -21,6 +22,39 @@ except ImportError:  # pragma: no cover - exercised by the fallback test
     PIL_AVAILABLE = False
 
 W, H = 1000, 650
+
+# Real TTFs for `render_png` text, by the canvas font names (see svg.py
+# _FONT_STACKS). First existing file wins; when none is found (minimal
+# container, no system fonts) fall back to Pillow's bitmap default, which
+# ignores the requested size — same degradation as before, never a crash.
+_FONT_DIRS = (
+    '/usr/share/fonts/truetype/dejavu',
+    '/usr/share/fonts/truetype/liberation',
+    '/usr/share/fonts/truetype/noto',
+    '/usr/share/fonts/truetype',
+    '/usr/local/share/fonts',
+    os.path.expanduser('~/.fonts'),
+)
+_FONT_FILES = {
+    'sans': ('DejaVuSans.ttf', 'LiberationSans-Regular.ttf', 'NotoSans-Regular.ttf'),
+    'serif': ('DejaVuSerif.ttf', 'LiberationSerif-Regular.ttf', 'NotoSerif-Regular.ttf'),
+    'mono': ('DejaVuSansMono.ttf', 'LiberationMono-Regular.ttf', 'NotoSansMono-Regular.ttf'),
+    'handwritten': ('DejaVuSerif-Italic.ttf', 'LiberationSerif-Italic.ttf', 'DejaVuSerif.ttf'),
+}
+
+
+def _load_font(size, font_name='sans'):
+    """A Pillow font at the requested pixel size, or the bitmap default."""
+    size = max(1, int(round(float(size))))
+    for name in _FONT_FILES.get(font_name, _FONT_FILES['sans']):
+        for directory in _FONT_DIRS:
+            path = os.path.join(directory, name)
+            if os.path.isfile(path):
+                try:
+                    return ImageFont.truetype(path, size)
+                except (OSError, ValueError):
+                    continue
+    return ImageFont.load_default()
 
 
 def _require_pil():
@@ -177,6 +211,12 @@ def draw_object_pil(draw, obj, *, pen_color='#7be0b8', background='#000000'):
         if kind == 'curve' and len(points) >= 4 and (len(points) - 1) % 3 == 0:
             from .stroke import sample_points
             points = sample_points(points, cubic=True)
+        elif obj.get('smooth') and kind in ('path', 'polygon') and len(points) > 2:
+            # Same quadratic midpoint rounding as the SVG emitter
+            # (svg._path_from_points, smooth=True); without this, PNG
+            # polygons rendered angular while the SVG export was rounded.
+            from .stroke import smooth_points
+            points = smooth_points(points, closed=(kind == 'polygon'))
         fill = obj.get('fill', kind == 'polygon')
         if fill and kind in ('curve', 'path', 'polygon'):
             fill_rgb = _hex_rgb(obj.get('fill_color') or pen_color)
@@ -202,21 +242,27 @@ def draw_object_pil(draw, obj, *, pen_color='#7be0b8', background='#000000'):
             shape = draw.rectangle if kind == 'rectangle' else draw.ellipse
             shape(box, outline=rgb + (alpha,), width=width)
     elif kind == 'text':
-        font = ImageFont.load_default()
+        # SVG text y is the baseline (y + size*0.8 in svg.py); Pillow
+        # anchor 'ls' puts the same baseline at the given y. Previously
+        # ImageFont.load_default() ignored size entirely, so size-72 text
+        # rendered ~10px tall in PNG while the SVG export was correct.
+        size = float(obj.get('size', 24))
+        font = _load_font(size, obj.get('font', 'sans'))
         rgb = _hex_rgb(obj.get('color') or pen_color)
         alpha = int(255 * float(obj.get('opacity', 1)))
-        draw.text((float(obj.get('x', 0)), float(obj.get('y', 0))),
-                  str(obj.get('text', '')), fill=rgb + (alpha,), font=font)
+        draw.text((float(obj.get('x', 0)), float(obj.get('y', 0)) + size * 0.8),
+                  str(obj.get('text', '')), fill=rgb + (alpha,), font=font,
+                  anchor='ls')
     elif kind == 'letter':
         x, y = float(obj.get('x', 270)), float(obj.get('y', 20))
         w, h = float(obj.get('width', 460)), float(obj.get('height', 610))
-        font = ImageFont.load_default()
+        size = float(obj.get('size', 20))
+        font = _load_font(size, obj.get('font', 'serif'))
         rgb = _hex_rgb(obj.get('color') or pen_color)
         draw.rectangle([x, y, x + w, y + h], fill=_hex_rgb(background) + (255,),
                        outline=rgb + (255,))
-        size = float(obj.get('size', 20))
         line_height = float(obj.get('line_height', 1.5))
         margin = float(obj.get('margin', 40))
         for i, line in enumerate(str(obj.get('text', '')).split('\n')):
-            draw.text((x + margin, y + margin + i * size * line_height),
-                      line, fill=rgb + (255,), font=font)
+            draw.text((x + margin, y + margin + size * 0.8 + i * size * line_height),
+                      line, fill=rgb + (255,), font=font, anchor='ls')
