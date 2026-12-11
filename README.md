@@ -51,7 +51,8 @@ the prompt tells the model to use only the actions the image needs, never pad
 to fill the budget, and set `more=false` and stop when the drawing is complete. `DRAW_TOOL` remains the
 extensible action-language definition for clients that build their own schema.
 Install test dependencies with
-`pip install -e '.[test]'` and run `pytest`.
+`pip install -e '.[test]'` and run `pytest` (91 tests, including
+`tests/test_image_source.py`).
 
 ## Themes
 
@@ -68,6 +69,30 @@ multi-pass complex paintings.
 Raw SVG from a model can be imported safely with `sanitize_svg`, which
 keeps drawing elements and internal gradient references while stripping
 scripts, event handlers, foreignObject, images and external references.
+
+## Image source: MossImage generation or file import
+
+One `image` action kind, two sources, resolved the same way
+(`canvas.image_source`):
+
+- **MossImage generation** (`source: 'moss'`): `{"kind":"image","source":"moss","prompt":"<detailed English scene description>","x":0,"y":0,"width":500,"height":400}`. Rendered by the Project-AGi/imaging `MossClient` (MossInfer `moss-server` sidecar) when that optional package is installed; generation size is picked from the placement (256..704 px per side, 16-pixel grid). Device/VRAM/timeout come from the `MOSS_PAINT_DEVICE` / `MOSS_PAINT_VRAM_MIB` / `MOSS_PAINT_TIMEOUT_SECONDS` environment variables, or the `canvas image` flags below. Without imaging or weights, resolution raises `MossUnavailableError` — a clear error, never a traceback — and the caller falls back to vector drawing or file import.
+- **File import** (`source: 'file'`): `{"kind":"image","source":"file","file":"<project-relative PNG/JPG/WebP path>","x":0,"y":0,"width":500,"height":400}`. The file is validated by magic bytes (not extension), size-checked (10 MB limit), copied into `assets/<sha256>.<ext>` by content hash, and embedded as base64 PNG (`png_b64`) so the resolved action renders anywhere. Paths must stay inside the project directory — `..` escapes and absolute paths outside it are rejected.
+
+```sh
+canvas image --source moss --prompt "a red apple on a wooden table" --width 500 --height 400 -o action.json
+canvas image --source file --file pic.png --x 10 --y 20 --width 500 --height 400 -o action.json
+canvas render action.json -o drawing.svg        # the picture is embedded
+```
+
+`resolve_image_action(action, project_dir=..., moss_client=...)` does the
+same in-process (a client can be injected; tests use a stub, never the real
+engine). An action that already carries `png_b64` is resolved and renders
+as-is; an unresolved one renders as a dashed placeholder rect in the SVG
+until resolved. `build_draw_schema(allow_paints=True)` requires `source`
+on image actions; `register_image_kind()` registers the kind (the
+`canvas image` command does it for you) and supersedes imagegen's
+prompt-only bridge registration when called after it. MossInfer 2.3
+ref-image conditioning is separate future work, not part of this.
 
 A raster backend such as MOSS-Image (5B DiT, layout-JSON) belongs beside
 this vector canvas as an optional image layer, not copied into it.
