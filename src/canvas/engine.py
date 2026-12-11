@@ -345,7 +345,7 @@ If you use an opaque full-canvas background, it must be the first action of the 
 add another full-canvas cover during refinement. Do not add text, labels, captions or commentary
 to the canvas unless the user explicitly asks for writing; keep your prose in response instead.
 Medium routing: default to canvas actions (polygons/curves/shapes) for editable
-illustration, diagrams, icons, charts and anything Grace may later move, recolor or
+illustration, diagrams, icons, charts and anything AIVA's backend agentic model may later move, recolor or
 delete by id. Use raw SVG import (sanitize_svg) when the model or an external source
 already provides SVG, or precise paths, text-on-path, gradients or icon geometry matter
 more than per-object editing. Use paint/MOSS raster for photoreal, texture, painterly
@@ -420,7 +420,7 @@ pixels, not the coordinate summary alone. Without an attached screenshot you hav
 vision; never claim visual inspection or photorealistic image generation. Return a brief,
 natural response alongside the actions.
 
-v3 painting studio: Qwen4 art-director plans the composition, then assigns
+v3 painting studio: AIVA's backend agentic model plans the composition, then assigns
 regions and layers to three workers on one 1000x650 canvas — brush worker
 paints the raster layer (brush_stroke + erase, soft_round/ink/marker/chalk),
 shapes worker draws the vector shapes layer (curve/path/polygon/rectangle/
