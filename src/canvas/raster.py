@@ -152,12 +152,37 @@ def _erase_stroke(layer, points, *, size):
     layer.putalpha(alpha)
 
 
+def _paste_image(layer, action):
+    """Paste a resolved raster-layer image (png_b64) at its placement rect.
+
+    Unresolved images (no png_b64 yet) are skipped here — they show as a
+    placeholder in the SVG export instead. A corrupt payload never breaks
+    the whole raster layer.
+    """
+    png = action.get('png_b64') or action.get('_png_b64')
+    if not png:
+        return
+    try:
+        raw = base64.b64decode(png)
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+            placed = image.convert('RGBA').resize(
+                (max(1, int(float(action.get('width', 500)))),
+                 max(1, int(float(action.get('height', 400))))))
+            layer.alpha_composite(placed, (int(float(action.get('x', 0))),
+                                           int(float(action.get('y', 0)))))
+    except Exception:
+        return
+
+
 def render_raster_image(actions, *, width=W, height=H, pen_color='#7be0b8'):
     """Paint raster-layer actions into a transparent RGBA image.
 
     Only `brush_stroke` (and raster `erase`) are painted; other kinds are
     ignored here — they belong to the shapes/svg layers. `background` is not
     painted: the layer is transparent so the SVG background shows through.
+    Resolved `image` actions on the raster layer are pasted at their
+    placement rect (canvas.image_source).
     """
     _require_pil()
     layer = Image.new('RGBA', (width, height), (0, 0, 0, 0))
@@ -165,6 +190,9 @@ def render_raster_image(actions, *, width=W, height=H, pen_color='#7be0b8'):
         if action.get('layer') != 'raster':
             continue
         kind = action.get('kind')
+        if kind == 'image':
+            _paste_image(layer, action)
+            continue
         points = [(float(x), float(y)) for x, y in action.get('points') or []]
         size = max(1.0, float(action.get('size', 12)))
         if kind == 'erase':
@@ -196,14 +224,37 @@ def raster_data_uri(actions, *, width=W, height=H, pen_color='#7be0b8'):
     return f'data:image/png;base64,{encoded}'
 
 
-def draw_object_pil(draw, obj, *, pen_color='#7be0b8', background='#000000'):
+def draw_object_pil(draw, obj, *, pen_color='#7be0b8', background='#000000', image=None):
     """Draw one vector (shapes/svg-layer) object onto a Pillow ImageDraw.
 
     Used by `canvas.svg.render_png` to produce a composited PNG. Covers the
     core vector kinds; raw `svg` imports cannot be rasterized without an SVG
     rasterizer and are skipped (they still appear in the SVG export).
+    Resolved `image` actions are pasted at their placement rect when the
+    base `image` is passed (render_png does); without it, or unresolved,
+    a placeholder rect is drawn instead.
     """
     kind = obj.get('kind')
+    if kind == 'image':
+        x, y = float(obj.get('x', 0)), float(obj.get('y', 0))
+        w, h = float(obj.get('width', 500)), float(obj.get('height', 400))
+        png = obj.get('png_b64') or obj.get('_png_b64')
+        if png and image is not None:
+            try:
+                raw = base64.b64decode(png)
+                with Image.open(io.BytesIO(raw)) as placed:
+                    placed.load()
+                    resized = placed.convert('RGBA').resize(
+                        (max(1, int(w)), max(1, int(h))))
+                    # paste with the image as its own mask: works on the
+                    # RGB base render_png uses, and keeps transparency.
+                    image.paste(resized, (int(x), int(y)), resized)
+                return
+            except Exception:
+                pass  # corrupt payload: fall through to the placeholder
+        draw.rectangle([x, y, x + w, y + h], fill=(236, 233, 228, 255),
+                       outline=(184, 180, 172, 255), width=2)
+        return
     if kind in ('curve', 'path', 'polygon', 'line'):
         points = [(float(x), float(y)) for x, y in obj.get('points') or []]
         if len(points) < 2:

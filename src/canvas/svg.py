@@ -380,7 +380,7 @@ def render_png(actions, *, validate=True, ensure_paint=True, theme='dark', backg
         if obj.get('layer') == 'raster' or obj.get('kind') == 'svg':
             continue
         draw_object_pil(draw, obj, pen_color=renderer.pen_color,
-                        background=renderer.background)
+                        background=renderer.background, image=base)
     buffer = io.BytesIO()
     base.save(buffer, format='PNG')
     return buffer.getvalue()

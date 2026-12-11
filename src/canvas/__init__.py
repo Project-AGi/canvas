@@ -21,6 +21,10 @@ from .svg_import import sanitize_svg
 from .raster import PIL_AVAILABLE, render_raster_png, raster_data_uri
 from .studio import Plan, Region, Pass, plan_painting, assign_workers, merge_worker_ops
 from .history import StudioHistory, PROJECT_VERSION
+from .image_source import (IMAGE_SOURCE_INSTRUCTIONS, MossUnavailableError,
+                           ImageSourceError, register_image_kind,
+                           resolve_image_action, generate_size,
+                           detect_image_format)
 
 __all__ = ['KINDS', 'LAYERS', 'ACTION_SCHEMA', 'DRAW_TOOL', 'DRAW_INSTRUCTIONS',
            'validate_actions', 'repair_model_actions', 'canvas_context',
@@ -31,5 +35,8 @@ __all__ = ['KINDS', 'LAYERS', 'ACTION_SCHEMA', 'DRAW_TOOL', 'DRAW_INSTRUCTIONS',
            'DEFAULT_ACTION_LIMIT', 'MAX_ACTIONS', 'MAX_OBJECTS', 'THEMES', 'theme_spec', 'sanitize_svg',
            'PIL_AVAILABLE', 'render_raster_png', 'raster_data_uri',
            'Plan', 'Region', 'Pass', 'plan_painting', 'assign_workers', 'merge_worker_ops',
-           'StudioHistory', 'PROJECT_VERSION']
-__version__ = '0.3.0'
+           'StudioHistory', 'PROJECT_VERSION',
+           'IMAGE_SOURCE_INSTRUCTIONS', 'MossUnavailableError', 'ImageSourceError',
+           'register_image_kind', 'resolve_image_action', 'generate_size',
+           'detect_image_format']
+__version__ = '0.3.1'
