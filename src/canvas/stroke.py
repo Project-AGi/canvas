@@ -52,6 +52,39 @@ def sample_points(points, *, cubic=None):
     return samples if _finite(samples) else points
 
 
+def _quadratic(p0, p1, p2, t):
+    u = 1.0 - t
+    x = u**2 * p0[0] + 2 * u * t * p1[0] + t**2 * p2[0]
+    y = u**2 * p0[1] + 2 * u * t * p1[1] + t**2 * p2[1]
+    return x, y
+
+
+def smooth_points(points, *, closed=False):
+    """Dense samples along the SVG `smooth` rounding of a polyline/polygon.
+
+    Mirrors `canvas.svg._path_from_points(..., smooth=True)`: quadratic
+    midpoint rounding through the interior points (M p0, Q p_i midpoint
+    p_i/p_{i+1}, L p_last, Z if closed). Returns the original points when
+    there are too few to round, so callers can use it unconditionally.
+    """
+    pts = [(float(x), float(y)) for x, y in points]
+    if len(pts) <= 2:
+        return pts
+    samples = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        # Segment i starts at p0 (first) or at the previous segment's end
+        # (midpoint of pts[i-1] and pts[i]); it ends at midpoint(pts[i],
+        # pts[i+1]) with pts[i] as the quadratic control point.
+        start = pts[0] if i == 1 else (
+            (pts[i - 1][0] + pts[i][0]) / 2, (pts[i - 1][1] + pts[i][1]) / 2)
+        end = ((pts[i][0] + pts[i + 1][0]) / 2,
+               (pts[i][1] + pts[i + 1][1]) / 2)
+        for s in range(1, SAMPLES_PER_SPAN + 1):
+            samples.append(_quadratic(start, pts[i], end, s / SAMPLES_PER_SPAN))
+    samples.append(pts[-1])
+    return samples if _finite(samples) else pts
+
+
 def _width_envelope(t, base, taper, pressure=0.8):
     """Width at relative position t in [0,1].
 

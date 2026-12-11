@@ -51,8 +51,7 @@ the prompt tells the model to use only the actions the image needs, never pad
 to fill the budget, and set `more=false` and stop when the drawing is complete. `DRAW_TOOL` remains the
 extensible action-language definition for clients that build their own schema.
 Install test dependencies with
-`pip install -e '.[test]'` and run `pytest` (91 tests, including
-`tests/test_image_source.py`).
+`pip install -e '.[test]'` and run `pytest`.
 
 ## Themes
 
@@ -69,6 +68,49 @@ multi-pass complex paintings.
 Raw SVG from a model can be imported safely with `sanitize_svg`, which
 keeps drawing elements and internal gradient references while stripping
 scripts, event handlers, foreignObject, images and external references.
+
+## v3 painting studio
+
+One 1000×650 coordinate system, three layers composited in order: raster
+(bottom, painted), shapes (middle, vector), svg (top, imported). Every
+action carries a `layer` field (`raster`|`shapes`|`svg`, default `shapes`).
+
+- **Brush worker** (`brush_worker_schema`): `brush_stroke` + `erase` only,
+  raster layer. A stroke is `{kind, layer:'raster', brush:
+  soft_round|ink|marker|chalk, color #RRGGBB, size 1..120, opacity 0..1,
+  points [[x,y]...]}` (2..2000 points). Pillow paints the raster layer
+  (`canvas.raster`); the SVG export embeds it as a PNG data URI, and
+  `render_png(actions)` returns the composited result as PNG bytes. Without
+  Pillow, brush strokes fall back to tapered vector paths
+  (`canvas.stroke.taper_outline`) and `render_png` raises.
+- **Shapes worker** (`shapes_worker_schema`): curve/path/polygon/rectangle/
+  ellipse/line/text, shapes layer. The v2 vector language, unchanged.
+- **SVG worker** (`svg_worker_schema`): curve/path/polygon/text plus the
+  `svg` action kind (raw SVG text, sanitized on validate), svg layer.
+- **Director** (`canvas.studio`): `plan_painting(brief)` builds a Plan
+  (regions + passes — a plan data model, not an LLM call);
+  `assign_workers(plan)` returns one task dict per worker;
+  `merge_worker_ops(ops_by_worker, region_map=...)` validates every op,
+  rejects ops outside their worker's region/layer (partially overlapping ops
+  are clamped into their region and the clamp is recorded, never silent),
+  merges in layer order, and returns `(merged_actions, rejections,
+  attribution)` with per-action worker attribution stored on the action.
+- **History** (`canvas.history.StudioHistory`): ops-level apply/undo/redo,
+  `replay()` to SVG, `replay_png()` to PNG, and JSON project files
+  `{version: 3, brief, plan, ops, attribution}` via `save`/`load`.
+
+`DRAW_INSTRUCTIONS` carries the v3 studio section: the Qwen4 art-director
+plans the composition, assigns regions/layers to the three workers, workers
+only emit their toolset inside their region, the harness merges; 128 actions
+per pass is a ceiling, not a quota — stop when the painting is complete.
+
+```sh
+canvas render actions.json -o drawing.svg        # SVG (raster embedded as PNG)
+canvas render-png actions.json -o drawing.png    # composited PNG
+```
+
+Install test dependencies with `pip install -e '.[test]'` and run `pytest`
+(123 tests, including `tests/test_studio_v3.py` and `tests/test_image_source.py`).
 
 ## Image source: MossImage generation or file import
 
@@ -87,10 +129,12 @@ canvas render action.json -o drawing.svg        # the picture is embedded
 `resolve_image_action(action, project_dir=..., moss_client=...)` does the
 same in-process (a client can be injected; tests use a stub, never the real
 engine). An action that already carries `png_b64` is resolved and renders
-as-is; an unresolved one renders as a dashed placeholder rect in the SVG
-until resolved. `build_draw_schema(allow_paints=True)` requires `source`
-on image actions; `register_image_kind()` registers the kind (the
-`canvas image` command does it for you) and supersedes imagegen's
+as-is; an unresolved one renders as a dashed placeholder rect in SVG/PNG
+until resolved. Images may sit on any layer (`raster` pastes into the brush
+composite, `shapes`/`svg` draw in place) and pass through the studio merge
+like any placed rect. `build_draw_schema(allow_paints=True)` requires
+`source` on image actions; `register_image_kind()` registers the kind
+(the `canvas image` command does it for you) and supersedes imagegen's
 prompt-only bridge registration when called after it. MossInfer 2.3
 ref-image conditioning is separate future work, not part of this.
 

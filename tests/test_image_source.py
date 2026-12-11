@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from canvas import validate_actions, render, build_draw_schema
+from canvas import validate_actions, render, render_png, build_draw_schema
+from canvas import studio as studio_mod
 from canvas.cli import main
 from canvas.image_source import (
     MossUnavailableError, ImageSourceError, detect_image_format,
@@ -215,7 +216,10 @@ def test_file_import_jpeg_converts_to_png(tmp_path):
     assert resolved['asset'].endswith('.jpg')
     assert resolved['png_b64'] != base64.b64encode(data).decode()
     assert base64.b64decode(resolved['png_b64']).startswith(b'\x89PNG')
-    assert 'data:image/png;base64,' in render([resolved], validate=False)
+    # render_png pastes the picture: a blue pixel lands inside the placement
+    from PIL import Image
+    pixels = Image.open(io.BytesIO(render_png([resolved], validate=False)))
+    assert pixels.getpixel((10, 10))[2] > 200
 
 
 def test_file_import_uses_magic_not_extension(tmp_path):
@@ -275,6 +279,44 @@ def test_detect_image_format():
     assert detect_image_format(b'RIFF\x10\x00\x00\x00WEBPxxxx') == 'WEBP'
     assert detect_image_format(b'hello world!') is None
     assert detect_image_format(b'') is None
+
+
+# ------------------------------------------------------- v3 render/studio --
+def test_raster_layer_image_pastes_into_composite():
+    png = make_png(color=(0, 255, 0))
+    action = validate_actions([{'kind': 'image', 'source': 'moss',
+                                'prompt': 'green', 'layer': 'raster',
+                                'x': 100, 'y': 100, 'width': 50, 'height': 40,
+                                'png_b64': base64.b64encode(png).decode()}])[0]
+    svg = render([action], validate=False)
+    assert 'data:image/png;base64,' in svg
+    from PIL import Image
+    pixels = Image.open(io.BytesIO(render_png([action], validate=False)))
+    assert pixels.getpixel((110, 110))[1] > 200
+
+
+def test_studio_merge_accepts_image_on_matching_layer():
+    plan = studio_mod.plan_painting('test')
+    region_map = {r.name: r for r in plan.regions}
+    image = validate_actions([{'kind': 'image', 'source': 'file', 'file': 'pic.png',
+                               'layer': 'shapes', 'x': 200, 'y': 100,
+                               'width': 100, 'height': 80}])[0]
+    merged, rejections, attribution = studio_mod.merge_worker_ops(
+        {'shapes': [image]}, region_map=region_map)
+    assert len(merged) == 1
+    assert merged[0]['kind'] == 'image'
+    assert not [r for r in rejections if r['reason'] != 'clamped']
+
+
+def test_studio_merge_rejects_image_on_wrong_layer():
+    plan = studio_mod.plan_painting('test')
+    region_map = {r.name: r for r in plan.regions}
+    image = validate_actions([{'kind': 'image', 'source': 'file', 'file': 'pic.png',
+                               'layer': 'shapes', 'x': 200, 'y': 100,
+                               'width': 100, 'height': 80}])[0]
+    _, rejections, _ = studio_mod.merge_worker_ops(
+        {'brush': [image]}, region_map=region_map)
+    assert rejections and rejections[0]['reason'] == 'layer_mismatch'
 
 
 # --------------------------------------------------------------------- CLI --
