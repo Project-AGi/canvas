@@ -10,8 +10,16 @@ a standalone SVG string with painterly treatment:
 * gradients, opacity and smooth rounding follow the language spec
 * an optional feTurbulence grain overlay gives the page a paper feel
 
+v3 studio: one 1000x650 coordinate system, composited in layer order —
+raster (bottom, `brush_stroke` painted by `canvas.raster` into an embedded
+PNG data URI, or tapered vector paths when Pillow is unavailable), shapes
+(middle, vector objects), svg (top, sanitized raw SVG imports). `render_png`
+returns the same composite as PNG bytes (Pillow; raw `svg` imports are
+skipped there — they have no SVG rasterizer — but appear in the SVG export).
+
 The renderer is deterministic: same actions, same SVG.
 """
+import io
 import math
 import re
 
@@ -144,6 +152,11 @@ class Renderer:
             return
         if kind == 'erase':
             self._snapshot()
+            if action.get('layer') == 'raster':
+                # Raster erase cuts a hole in the raster layer (canvas.raster);
+                # it is stored as-is, not converted to a background-coloured path.
+                self.objects.append(dict(action))
+                return
             self.objects.append({**action, 'kind': 'path', 'fill_color': self.background,
                                  'color': self.background, 'fill': True, 'stroke': True})
             return
@@ -195,12 +208,32 @@ class Renderer:
             outline = _stroke.taper_outline(obj['points'], base=size, cubic=obj['kind'] == 'curve')
             od = _path_from_points(outline, 'polygon', False)
             return f'<path d="{od}" fill="{color}" fill-opacity="0.92" stroke="none"/>'
-        if brush == 'soft':
+        if brush in ('soft', 'soft_round'):
             width = _fmt(size * 2.2)
             return (f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{width}"'
                     f' stroke-linecap="round" stroke-opacity="0.35" filter="url(#soft)"/>')
         return (f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{_fmt(size)}"'
                 f' stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.8"/>')
+
+    def _raster_fallback_svg(self, obj):
+        """Render one raster-layer op as vector SVG (no Pillow available).
+
+        Brush strokes become the same tapered filled outline the v2 ink brush
+        uses; a raster erase becomes a background-coloured stroke. Texture,
+        blur and true erase are lost — the PNG path (`canvas.raster`) is the
+        full-fidelity rendering.
+        """
+        if obj['kind'] == 'erase':
+            d = _path_from_points(obj['points'], 'path', False)
+            width = _fmt(max(1.0, float(obj.get('size', 12))))
+            return (f'<path d="{d}" fill="none" stroke="{self.background}"'
+                    f' stroke-width="{width}" stroke-linecap="round"/>')
+        color = obj.get('color') or self.pen_color
+        opacity = _fmt(float(obj.get('opacity', 1)))
+        outline = _stroke.taper_outline(obj['points'], base=max(1.0, float(obj.get('size', 12))),
+                                        cubic=False)
+        od = _path_from_points(outline, 'polygon', False)
+        return f'<path d="{od}" fill="{color}" fill-opacity="{opacity}" stroke="none"/>'
 
     def _object_svg(self, obj):
         kind = obj['kind']
@@ -252,12 +285,38 @@ class Renderer:
                 parts.append(f'<image x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" href="data:image/png;base64,{png}"/>')
             else:
                 parts.append(f'<rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" fill="#ece9e4" stroke="#b8b4ac" stroke-dasharray="8 6"/>')
+        elif kind == 'svg':
+            # Sanitized raw SVG import, nested at its placement rect. The
+            # inner coordinates are in canvas space (0..1000 x 0..650) when
+            # placed full-canvas; a smaller rect scales the import to fit.
+            raw = (obj.get('svg') or '').strip()
+            inner = re.sub(r'^<svg[^>]*>', '', raw)
+            inner = re.sub(r'</svg>\s*$', '', inner)
+            x, y = float(obj.get('x', 0)), float(obj.get('y', 0))
+            w, h = float(obj.get('width', 1000)), float(obj.get('height', 650))
+            parts.append(f'<svg x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}"'
+                         f' viewBox="0 0 {_fmt(w)} {_fmt(h)}">{inner}</svg>')
         return ''.join(parts)
 
     def to_svg(self, grain=True):
         defs = self._defs()
         body = [f'<rect x="0" y="0" width="{W}" height="{H}" fill="{self.background}"/>']
-        for obj in self.objects:
+        # v3 layer order: raster (bottom) -> shapes (middle) -> svg (top).
+        # Objects without a layer (legacy / validate=False) default to shapes.
+        raster_ops = [o for o in self.objects if o.get('layer') == 'raster']
+        middle = [o for o in self.objects if o.get('layer', 'shapes') not in ('raster', 'svg')]
+        top = [o for o in self.objects if o.get('layer') == 'svg']
+        if raster_ops:
+            from .raster import PIL_AVAILABLE, raster_data_uri
+            if PIL_AVAILABLE:
+                uri = raster_data_uri(raster_ops, pen_color=self.pen_color)
+                body.append(f'<image x="0" y="0" width="{W}" height="{H}" href="{uri}"/>')
+            else:
+                for obj in raster_ops:
+                    body.append(self._raster_fallback_svg(obj))
+        for obj in middle:
+            body.append(self._object_svg(obj))
+        for obj in top:
             body.append(self._object_svg(obj))
         if grain:
             body.append(f'<rect x="0" y="0" width="{W}" height="{H}" filter="url(#grain)" opacity="0.05"/>')
@@ -288,3 +347,40 @@ def render(actions, *, grain=True, validate=True, ensure_paint=True, theme='dark
     for action in actions:
         renderer.apply(action)
     return renderer.to_svg(grain=grain)
+
+
+def render_png(actions, *, validate=True, ensure_paint=True, theme='dark', background=None, pen_color=None, mood=None):
+    """Replay an action list into the composited v3 result as PNG bytes.
+
+    Same layer order as `render` (raster -> shapes -> svg) on a 1000x650
+    canvas. Vector shapes are drawn with Pillow; raw `svg` imports are
+    skipped here (no SVG rasterizer) but appear in the SVG export. Requires
+    Pillow; raises RuntimeError without it.
+    """
+    from .raster import PIL_AVAILABLE, draw_object_pil, render_raster_image
+    if not PIL_AVAILABLE:
+        raise RuntimeError('render_png needs Pillow (pip install pillow)')
+    if validate:
+        from .engine import validate_actions
+        actions = validate_actions(actions)
+    if ensure_paint:
+        from .palette import ensure_paint
+        actions = ensure_paint(actions, mood=mood, theme=theme)
+    renderer = Renderer(background=background, theme=theme, pen_color=pen_color)
+    for action in actions:
+        renderer.apply(action)
+    from PIL import Image, ImageDraw
+    base = Image.new('RGB', (W, H), renderer.background)
+    raster_ops = [o for o in renderer.objects if o.get('layer') == 'raster']
+    if raster_ops:
+        layer = render_raster_image(raster_ops, pen_color=renderer.pen_color)
+        base.paste(layer, (0, 0), layer)
+    draw = ImageDraw.Draw(base, 'RGBA')
+    for obj in renderer.objects:
+        if obj.get('layer') == 'raster' or obj.get('kind') == 'svg':
+            continue
+        draw_object_pil(draw, obj, pen_color=renderer.pen_color,
+                        background=renderer.background)
+    buffer = io.BytesIO()
+    base.save(buffer, format='PNG')
+    return buffer.getvalue()
