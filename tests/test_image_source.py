@@ -41,13 +41,13 @@ class FakeMoss:
     def available(self):
         return self._available
 
-    def generate(self, prompt, width, height):
-        self.calls.append((prompt, width, height))
+    def generate(self, prompt, width, height, **kwargs):
+        self.calls.append((prompt, width, height, kwargs))
         return self._png
 
 
 class FailingMoss(FakeMoss):
-    def generate(self, prompt, width, height):
+    def generate(self, prompt, width, height, **kwargs):
         raise RuntimeError('moss-server stopped')
 
 
@@ -163,8 +163,67 @@ def test_moss_stub_generates_and_embeds():
     assert resolved['source'] == 'moss'
     assert client.calls[0][0] == 'a red apple'
     # generation size stays on the 16-pixel grid, 256..704 per side
-    assert all(256 <= v <= 704 and v % 16 == 0 for v in client.calls[0][1:])
+    assert all(256 <= v <= 704 and v % 16 == 0 for v in client.calls[0][1:3])
+    assert client.calls[0][3] == {}
     assert 'data:image/png;base64,' in render([resolved], validate=False)
+
+
+def test_moss_reference_img2img_passes_init_image(tmp_path):
+    png = make_png()
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(make_png(color=(0, 255, 0)))
+    client = FakeMoss(png)
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': 'ref.png', 'strength': 0.35, 'resize': 'fit',
+        'width': 500, 'height': 400}])[0]
+    assert action['reference'] == 'ref.png' and action['strength'] == 0.35
+    resolved = resolve_image_action(action, moss_client=client,
+                                    project_dir=tmp_path)
+    assert resolved['png_b64'] == base64.b64encode(png).decode()
+    prompt, width, height, kwargs = client.calls[0]
+    assert prompt == 'a red apple'
+    assert kwargs == {'init_image': str(ref.resolve()),
+                      'strength': 0.35, 'resize': 'fit'}
+
+
+def test_moss_reference_with_mask_passes_both(tmp_path):
+    client = FakeMoss(make_png())
+    (tmp_path / 'ref.jpg').write_bytes(make_jpeg())
+    (tmp_path / 'mask.png').write_bytes(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': 'ref.jpg', 'mask': 'mask.png',
+        'width': 500, 'height': 400}])[0]
+    resolve_image_action(action, moss_client=client, project_dir=tmp_path)
+    kwargs = client.calls[0][3]
+    assert kwargs['init_image'] == str((tmp_path / 'ref.jpg').resolve())
+    assert kwargs['mask'] == str((tmp_path / 'mask.png').resolve())
+
+
+def test_moss_reference_outside_project_rejected(tmp_path):
+    outside = tmp_path.parent / 'outside.png'
+    outside.write_bytes(make_png())
+    client = FakeMoss(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': '../outside.png', 'width': 500, 'height': 400}])[0]
+    with pytest.raises(ImageSourceError):
+        resolve_image_action(action, moss_client=client, project_dir=tmp_path)
+
+
+def test_mask_without_reference_rejected():
+    with pytest.raises(ValueError):
+        validate_actions([{'kind': 'image', 'source': 'moss', 'prompt': 'x',
+                           'mask': 'mask.png', 'width': 100, 'height': 100}])
+
+
+def test_bad_strength_rejected():
+    for value in (-0.1, 1.1, 'close', True):
+        with pytest.raises(ValueError):
+            validate_actions([{'kind': 'image', 'source': 'moss', 'prompt': 'x',
+                               'reference': 'ref.png', 'strength': value,
+                               'width': 100, 'height': 100}])
 
 
 def test_moss_unavailable_client_is_graceful():
@@ -356,3 +415,31 @@ def test_cli_moss_without_prompt_exits_2(capsys):
     with pytest.raises(SystemExit) as error:
         main(['image', '--source', 'moss'])
     assert error.value.code == 2
+
+
+def test_cli_img2img_options_need_moss_reference(tmp_path, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'file', '--file', 'pic.png',
+              '--reference', 'ref.png', '--project-dir', str(tmp_path)])
+    assert error.value.code == 2
+    assert "source 'moss'" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'moss', '--prompt', 'x', '--strength', '0.5'])
+    assert error.value.code == 2
+    assert 'need --reference' in capsys.readouterr().err
+
+
+def test_resolve_moss_rejects_bad_strength_and_resize(tmp_path):
+    client = FakeMoss(make_png())
+    (tmp_path / 'ref.png').write_bytes(make_png())
+    for strength, resize, message in ((-0.1, None, 'strength'),
+                                      (1.5, None, 'strength'),
+                                      (0.5, 'zoom', 'resize')):
+        action = {'kind': 'image', 'source': 'moss', 'prompt': 'x',
+                  'reference': 'ref.png', 'strength': strength,
+                  'width': 100, 'height': 100}
+        if resize is not None:
+            action['resize'] = resize
+        with pytest.raises(ImageSourceError, match=message):
+            resolve_image_action(action, moss_client=client,
+                                 project_dir=tmp_path)

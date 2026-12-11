@@ -351,10 +351,11 @@ already provides SVG, or precise paths, text-on-path, gradients or icon geometry
 more than per-object editing. Use paint/MOSS raster for photoreal, texture, painterly
 brushwork, person likeness or a complex scene polygons cannot carry; then optionally
 overlay canvas actions (labels, highlights, frame) on the raster. An image action
-carries its source: source 'moss' with a prompt for a MossImage painting, or source
-'file' with a project-relative PNG/JPG/WebP path for a user image; the harness resolves
-it (canvas.image_source.resolve_image_action, or `canvas image` on the command line)
-before rendering. Do not rasterize a
+carries its source: source 'moss' with a prompt for a MossImage painting (optionally
+add a project-relative 'reference' PNG/JPG with 'strength' 0–1 for img2img, and 'mask'
+for inpainting), or source 'file' with a project-relative PNG/JPG/WebP path for a user
+image; the harness resolves it (canvas.image_source.resolve_image_action, or
+`canvas image` on the command line) before rendering. Do not rasterize a
 diagram or icon, and do not force photoreal detail into hundreds of polygons.
 Theme defaults only: dark theme starts black with a mint pen, light theme starts
 white with a warm orange pen. If the image itself calls for a different background
@@ -429,7 +430,11 @@ plus sanitized raw SVG import). Each worker only emits its own toolset, only
 inside its assigned region, and only on its own layer; the harness merges the
 workers in layer order (raster, shapes, svg), clamps or rejects out-of-region
 work with a recorded reason (never silently moved), and keeps per-action
-worker attribution. 128 actions per pass is a ceiling, not a quota: use only
+worker attribution. The director may place a MossImage raster (an image action)
+for a photographic reference; when the user supplies a picture to follow, give
+that action a project-relative 'reference' with 'strength' (img2img) or a 'mask'
+(inpaint) so the painting follows it instead of inventing a new subject. 128
+actions per pass is a ceiling, not a quota: use only
 the actions the image needs, stop when the painting is complete.'''
 
 def validate_actions(actions, *, allow_image_layers=False):
