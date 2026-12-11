@@ -227,6 +227,14 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
             for name in ("width", "height"):
                 props[name]["minimum"] = 1
             required += ["x", "y", "width", "height"]
+
+        if kind == "image" and "source" in props:
+            # Unified image source (canvas.image_source): the model must say
+            # where the picture comes from — MossImage generation (prompt)
+            # or a user file import (file). Only required once the kind is
+            # registered with the source property; prompt-only bridge
+            # registrations keep working without it.
+            required.append("source")
         elif kind == "text":
             required += ["x", "y", "text"]
         elif kind == "letter":
@@ -342,7 +350,11 @@ delete by id. Use raw SVG import (sanitize_svg) when the model or an external so
 already provides SVG, or precise paths, text-on-path, gradients or icon geometry matter
 more than per-object editing. Use paint/MOSS raster for photoreal, texture, painterly
 brushwork, person likeness or a complex scene polygons cannot carry; then optionally
-overlay canvas actions (labels, highlights, frame) on the raster. Do not rasterize a
+overlay canvas actions (labels, highlights, frame) on the raster. An image action
+carries its source: source 'moss' with a prompt for a MossImage painting, or source
+'file' with a project-relative PNG/JPG/WebP path for a user image; the harness resolves
+it (canvas.image_source.resolve_image_action, or `canvas image` on the command line)
+before rendering. Do not rasterize a
 diagram or icon, and do not force photoreal detail into hundreds of polygons.
 Theme defaults only: dark theme starts black with a mint pen, light theme starts
 white with a warm orange pen. If the image itself calls for a different background
