@@ -4,6 +4,13 @@ The language is vector-first: an LLM (AIVA) or any other client emits a list
 of actions, this module validates and normalises them, and `canvas.svg`
 renders them as SVG.  Extra action kinds (e.g. raster painting) can register
 themselves with `register_action_kind` - the core language stays free of them.
+
+v3 studio: every action carries a `layer` (raster|shapes|svg, default shapes)
+on one shared 1000x650 coordinate system; the renderer composites raster
+(bottom), shapes (middle), svg (top). `brush_stroke` paints the raster layer
+(`canvas.raster`), `svg` imports sanitized raw SVG onto the top layer, and
+`canvas.studio` plans a painting across three worker toolsets built here
+(brush_worker_schema / shapes_worker_schema / svg_worker_schema).
 """
 import copy
 import json
@@ -14,8 +21,14 @@ from collections import Counter
 DEFAULT_ACTION_LIMIT = 128
 MAX_ACTIONS = 500
 MAX_OBJECTS = 500
+LAYERS = ('raster', 'shapes', 'svg')
+LAYER_RANK = {'raster': 0, 'shapes': 1, 'svg': 2}
+# Worker name -> layer it may paint on. The director (canvas.studio) assigns
+# one worker per layer; merge_worker_ops enforces the same mapping.
+WORKER_LAYERS = {'brush': 'raster', 'shapes': 'shapes', 'svg': 'svg'}
+BRUSH_STROKE_BRUSHES = ('soft_round', 'ink', 'marker', 'chalk')
 DRAWABLE_KINDS = {'curve', 'path', 'polygon', 'erase', 'line', 'rectangle',
-                  'ellipse', 'text', 'letter', 'image'}
+                  'ellipse', 'text', 'letter', 'image', 'svg'}
 EDIT_KINDS = {'select', 'move', 'delete', 'style', 'front', 'back'}
 
 
@@ -64,7 +77,10 @@ _CORE_PROPERTIES = {
                 'additionalProperties': False,
             }, 'description': 'Ordered fill colors from offset 0 to 1; replaces the two-color gradient'},
             'font': {'type': 'string', 'enum': ['sans', 'serif', 'mono', 'handwritten']},
-            'brush': {'type': 'string', 'enum': ['ink', 'soft', 'marker']},
+            'brush': {'type': 'string', 'enum': ['ink', 'soft', 'marker', 'soft_round', 'chalk']},
+            'layer': {'type': 'string', 'enum': list(LAYERS), 'description': 'Studio layer: raster (bottom, painted), shapes (middle, vector), svg (top, imported). Default shapes.'},
+            'worker': {'type': 'string', 'description': 'Studio worker that authored this action (brush|shapes|svg). Attribution only; never rendered.'},
+            'svg': {'type': 'string', 'description': 'Raw SVG text for kind svg; sanitized on validate.'},
             'opacity': {'type': 'number', 'minimum': 0, 'maximum': 1},
             'stroke': {'type': 'boolean', 'description': 'False suppresses outlines on filled contours and shapes; set fill_color for the interior'},
             'smooth': {'type': 'boolean', 'description': 'Round a path or polygon contour with quadratic curves'},
@@ -98,6 +114,52 @@ def register_action_kind(name, *, properties=None, validator=None):
         ACTION_SCHEMA['properties'].update(properties)
     if validator:
         _KIND_VALIDATORS[name] = validator
+
+
+def _validate_brush_stroke(action, item, allow_image_layers=False):
+    """Validate a v3 raster brush stroke: 2..2000 points, raster layer only."""
+    if item.get('layer') != 'raster':
+        raise ValueError("brush_stroke must use layer 'raster'")
+    brush = action.get('brush')
+    if brush not in BRUSH_STROKE_BRUSHES:
+        raise ValueError('brush_stroke needs brush soft_round|ink|marker|chalk')
+    item['brush'] = brush
+    size = item.get('size', 12)
+    if size < 1:
+        raise ValueError('brush_stroke size must be 1..120')
+    item['size'] = size
+    item.setdefault('opacity', 1)
+    points = action.get('points')
+    if not isinstance(points, list) or not 2 <= len(points) <= 2000:
+        raise ValueError('brush_stroke needs 2 to 2000 points')
+    item['points'] = []
+    for point in points:
+        if not isinstance(point, list) or len(point) != 2 or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in point):
+            raise ValueError('Invalid point')
+        item['points'].append([max(0, min(1000, point[0])), max(0, min(650, point[1]))])
+
+
+def _validate_svg_action(action, item, allow_image_layers=False):
+    """Validate a v3 raw-SVG import: sanitized text, svg layer only, placed rect."""
+    if item.get('layer') != 'svg':
+        raise ValueError("svg import must use layer 'svg'")
+    from .svg_import import sanitize_svg
+    text = action.get('svg')
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('svg action needs raw SVG text')
+    item['svg'] = sanitize_svg(text)
+    item.setdefault('x', 0)
+    item.setdefault('y', 0)
+    item.setdefault('width', 1000)
+    item.setdefault('height', 650)
+    if item['width'] <= 0 or item['height'] <= 0:
+        raise ValueError('svg import needs positive width and height')
+
+
+# v3 studio kinds: registered like any extra kind, but core to the studio.
+register_action_kind('brush_stroke', validator=_validate_brush_stroke)
+register_action_kind('svg', validator=_validate_svg_action)
 
 
 def build_draw_tool(action_limit=DEFAULT_ACTION_LIMIT, theme='dark'):
@@ -151,13 +213,15 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
         props["gradient_stops"]["items"]["properties"]["color"]["pattern"] = "^#[0-9a-fA-F]{6}$"
 
         required = ["kind"]
-        if kind in {"curve", "path", "polygon", "line", "erase"}:
+        if kind in {"curve", "path", "polygon", "line", "erase", "brush_stroke"}:
             points = props["points"]
             minimum = {"curve": 4, "path": 2, "polygon": 3,
-                       "line": 2, "erase": 2}[kind]
+                       "line": 2, "erase": 2, "brush_stroke": 2}[kind]
             points["minItems"] = minimum
             if kind == "line":
                 points["maxItems"] = 2
+            elif kind == "brush_stroke":
+                points["maxItems"] = 2000
             required.append("points")
         elif kind in {"rectangle", "ellipse", "image"}:
             for name in ("width", "height"):
@@ -167,6 +231,24 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
             required += ["x", "y", "text"]
         elif kind == "letter":
             required.append("text")
+        elif kind == "svg":
+            required.append("svg")
+
+        if kind == "brush_stroke":
+            required += ["brush", "color", "layer"]
+        elif kind == "svg":
+            required.append("layer")
+
+        # A kind may only paint on its own layer(s); the model must say so.
+        if kind == "brush_stroke":
+            props["layer"]["enum"] = ["raster"]
+        elif kind == "svg":
+            props["layer"]["enum"] = ["svg"]
+        elif kind == "erase":
+            props["layer"]["enum"] = ["raster", "shapes"]
+        elif kind in {"curve", "path", "polygon", "rectangle", "ellipse",
+                      "line", "text", "letter"}:
+            props["layer"]["enum"] = ["shapes", "svg"]
 
         if kind in edit_by_id:
             required.append("id")
@@ -195,6 +277,40 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
 
     schema["properties"]["actions"]["items"] = {"anyOf": variants}
     return schema
+
+
+def _worker_schema(kinds, layer, action_limit=DEFAULT_ACTION_LIMIT):
+    """A worker toolset: a subset of build_draw_schema, pinned to one layer.
+
+    Same underlying model, different schemas: each worker only ever sees the
+    action kinds it may emit, and its layer is required on every action.
+    Validation is reused wholesale (validate_actions enforces the same rules).
+    """
+    schema = build_draw_schema(action_limit=action_limit)
+    variants = [variant for variant in schema["properties"]["actions"]["items"]["anyOf"]
+                if variant["properties"]["kind"]["enum"][0] in kinds]
+    for variant in variants:
+        variant["properties"]["layer"] = {"type": "string", "enum": [layer]}
+        if "layer" not in variant["required"]:
+            variant["required"] = [*variant["required"], "layer"]
+    schema["properties"]["actions"]["items"] = {"anyOf": variants}
+    return schema
+
+
+def brush_worker_schema(action_limit=DEFAULT_ACTION_LIMIT):
+    """Brush worker: brush_stroke + erase only, raster layer."""
+    return _worker_schema({"brush_stroke", "erase"}, "raster", action_limit)
+
+
+def shapes_worker_schema(action_limit=DEFAULT_ACTION_LIMIT):
+    """Shapes worker: vector shapes + text only, shapes layer."""
+    return _worker_schema({"curve", "path", "polygon", "rectangle", "ellipse",
+                           "line", "text"}, "shapes", action_limit)
+
+
+def svg_worker_schema(action_limit=DEFAULT_ACTION_LIMIT):
+    """SVG worker: curves/paths/polygons/text + raw SVG import, svg layer."""
+    return _worker_schema({"curve", "path", "polygon", "text", "svg"}, "svg", action_limit)
 
 
 DRAW_TOOL = build_draw_tool()
@@ -290,7 +406,19 @@ compare it with the request, fix misplaced or malformed shapes with move/style/d
 before adding detail, and keep what already reads well. Judge placement against the actual
 pixels, not the coordinate summary alone. Without an attached screenshot you have no pixel
 vision; never claim visual inspection or photorealistic image generation. Return a brief,
-natural response alongside the actions.'''
+natural response alongside the actions.
+
+v3 painting studio: Qwen4 art-director plans the composition, then assigns
+regions and layers to three workers on one 1000x650 canvas — brush worker
+paints the raster layer (brush_stroke + erase, soft_round/ink/marker/chalk),
+shapes worker draws the vector shapes layer (curve/path/polygon/rectangle/
+ellipse/line/text), SVG worker details the top layer (curve/path/polygon/text
+plus sanitized raw SVG import). Each worker only emits its own toolset, only
+inside its assigned region, and only on its own layer; the harness merges the
+workers in layer order (raster, shapes, svg), clamps or rejects out-of-region
+work with a recorded reason (never silently moved), and keeps per-action
+worker attribution. 128 actions per pass is a ceiling, not a quota: use only
+the actions the image needs, stop when the painting is complete.'''
 
 def validate_actions(actions, *, allow_image_layers=False):
     if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
@@ -300,6 +428,29 @@ def validate_actions(actions, *, allow_image_layers=False):
         if not isinstance(action, dict) or action.get('kind') not in KINDS:
             raise ValueError('Unknown canvas action')
         item = {'kind': action['kind']}
+        # Studio layer: one 1000x650 coordinate system, composited
+        # raster (bottom) -> shapes (middle) -> svg (top). A kind may only
+        # paint on its own layer(s); cross-layer ops are rejected, never moved.
+        layer = action.get('layer', 'shapes')
+        if layer not in LAYERS:
+            raise ValueError(f"Invalid layer '{layer}' (expected raster|shapes|svg)")
+        item['layer'] = layer
+        kind = action['kind']
+        if kind == 'brush_stroke' and layer != 'raster':
+            raise ValueError("brush_stroke must use layer 'raster'")
+        if kind == 'svg' and layer != 'svg':
+            raise ValueError("svg import must use layer 'svg'")
+        if kind in ('curve', 'path', 'polygon', 'rectangle', 'ellipse',
+                    'line', 'text', 'letter') and layer == 'raster':
+            raise ValueError(f"{kind} cannot use layer 'raster' (vector shapes live on 'shapes' or 'svg')")
+        if kind == 'erase' and layer == 'svg':
+            raise ValueError("erase cannot use layer 'svg'")
+        if 'worker' in action:
+            if not isinstance(action['worker'], str) or len(action['worker']) > 64:
+                raise ValueError('Invalid worker')
+            item['worker'] = action['worker']
+        if 'svg' in action and kind != 'svg':
+            raise ValueError("'svg' text only applies to kind 'svg'")
         for name, maximum in [('x', 1000), ('y', 650), ('width', 1000), ('height', 650), ('dx', 1000), ('dy', 650), ('size', 120), ('margin', 100), ('line_height', 2), ('opacity', 1), ('gradient_angle', 360)]:
             if name in action:
                 value = action[name]
@@ -316,7 +467,7 @@ def validate_actions(actions, *, allow_image_layers=False):
                 if not isinstance(action[name], str) or len(action[name]) > length:
                     raise ValueError(f'Invalid {name}')
                 item[name] = action[name]
-        for name, choices in [('brush', ('ink', 'soft', 'marker')), ('gradient', ('none', 'linear', 'radial')), ('font', ('sans', 'serif', 'mono', 'handwritten'))]:
+        for name, choices in [('brush', ('ink', 'soft', 'marker', 'soft_round', 'chalk')), ('gradient', ('none', 'linear', 'radial')), ('font', ('sans', 'serif', 'mono', 'handwritten'))]:
             if name in action:
                 if action[name] not in choices:
                     raise ValueError(f'Invalid {name}')
@@ -485,6 +636,11 @@ def repair_model_actions(actions):
                 action['points'] = [[x, y], end]
                 for name in ('x2', 'y2', 'x', 'y', 'width', 'height', 'dx', 'dy'):
                     action.pop(name, None)
+
+        if (action.get('kind') == 'brush_stroke'
+                and isinstance(action.get('points'), list)
+                and len(action['points']) > 2000):
+            action['points'] = action['points'][:2000]
 
         if (action.get('kind') == 'curve'
                 and isinstance(action.get('points'), list)

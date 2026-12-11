@@ -1,0 +1,222 @@
+"""Raster layer for the v3 painting studio.
+
+Brush strokes live on the raster layer (bottom of the composite) and are
+painted with Pillow into a transparent RGBA image, which the SVG renderer
+embeds as a PNG data URI.  Output is deterministic: same actions, same bytes
+(no timestamps, no randomness — chalk texture is a fixed dash pattern).
+
+When Pillow is unavailable (`PIL_AVAILABLE` False) the SVG renderer falls
+back to tapered vector paths (`canvas.stroke.taper_outline`); raster-only
+features (soft blur, chalk texture, true erase) degrade to that outline.
+"""
+import base64
+import io
+import math
+
+try:
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+    PIL_AVAILABLE = True
+except ImportError:  # pragma: no cover - exercised by the fallback test
+    Image = ImageChops = ImageDraw = ImageFilter = ImageFont = None
+    PIL_AVAILABLE = False
+
+W, H = 1000, 650
+
+
+def _require_pil():
+    if not PIL_AVAILABLE:
+        raise RuntimeError('raster layer needs Pillow (pip install pillow)')
+
+
+def _hex_rgb(hex_color):
+    hex_color = (hex_color or '#000000').lstrip('#')
+    return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _round_line(draw, points, *, width, fill):
+    """Polyline with round caps and round joins (circles at each vertex)."""
+    radius = max(width / 2.0, 0.5)
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        draw.line([(x0, y0), (x1, y1)], fill=fill, width=max(1, int(round(width))))
+        draw.ellipse([x0 - radius, y0 - radius, x0 + radius, y0 + radius], fill=fill)
+    x1, y1 = points[-1]
+    draw.ellipse([x1 - radius, y1 - radius, x1 + radius, y1 + radius], fill=fill)
+
+
+def _tapered_stroke(layer, points, *, color, size, opacity):
+    """Ink brush: width swells mid-stroke and tapers at both ends."""
+    from .stroke import _width_envelope, sample_points
+    samples = sample_points(points, cubic=False)
+    if len(samples) > 2000:  # bound draw calls on very dense strokes
+        step = len(samples) / 2000
+        samples = [samples[int(i * step)] for i in range(2000)]
+    if len(samples) < 2:
+        return
+    lengths = [0.0]
+    for (x0, y0), (x1, y1) in zip(samples, samples[1:]):
+        lengths.append(lengths[-1] + math.hypot(x1 - x0, y1 - y0))
+    total = lengths[-1] or 1.0
+    draw = ImageDraw.Draw(layer)
+    rgb = _hex_rgb(color)
+    for i, ((x0, y0), (x1, y1)) in enumerate(zip(samples, samples[1:])):
+        t = lengths[i] / total
+        width = _width_envelope(t, size, taper=0.55)
+        alpha = int(round(255 * opacity))
+        draw.line([(x0, y0), (x1, y1)], fill=rgb + (alpha,), width=max(1, int(round(width))))
+        radius = max(width / 2.0, 0.5)
+        draw.ellipse([x0 - radius, y0 - radius, x0 + radius, y0 + radius],
+                     fill=rgb + (alpha,))
+
+
+def _paint_stroke(points, *, color, size, brush, opacity):
+    """Paint one brush stroke onto its own transparent layer; return it."""
+    layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    if len(points) < 2:
+        return layer
+    rgb = _hex_rgb(color)
+    if brush == 'ink':
+        _tapered_stroke(layer, points, color=color, size=size, opacity=opacity)
+        return layer
+    draw = ImageDraw.Draw(layer)
+    if brush == 'soft_round':
+        # constant round stroke, then blur for the airbrush falloff
+        _round_line(draw, points, width=size, fill=rgb + (255,))
+        layer = layer.filter(ImageFilter.GaussianBlur(radius=max(1.0, size * 0.3)))
+    elif brush == 'chalk':
+        # fixed dash texture over a faint full line: deterministic, no RNG
+        _round_line(draw, points, width=size, fill=rgb + (int(255 * 0.15 * opacity),))
+        dash, gap = max(2.0, size * 1.2), max(2.0, size * 0.6)
+        walked = 0.0
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            seg = math.hypot(x1 - x0, y1 - y0)
+            if seg <= 0:
+                continue
+            t = 0.0
+            while t < seg:
+                end = min(t + dash, seg)
+                ax, ay = x0 + (x1 - x0) * t / seg, y0 + (y1 - y0) * t / seg
+                bx, by = x0 + (x1 - x0) * end / seg, y0 + (y1 - y0) * end / seg
+                draw.line([(ax, ay), (bx, by)], fill=rgb + (int(255 * opacity),),
+                          width=max(1, int(round(size))))
+                t = end + gap
+            walked += seg
+    else:  # marker: constant width, translucent
+        _round_line(draw, points, width=size, fill=rgb + (int(255 * 0.8 * opacity),))
+    if brush != 'chalk':
+        # scale the whole stroke alpha by the requested opacity
+        alpha = layer.split()[3].point(lambda a: int(a * opacity))
+        layer.putalpha(alpha)
+    return layer
+
+
+def _erase_stroke(layer, points, *, size):
+    """Cut a stroke-shaped hole out of the raster layer's alpha channel."""
+    mask = Image.new('L', (W, H), 0)
+    draw = ImageDraw.Draw(mask)
+    _round_line(draw, points, width=size, fill=255)
+    alpha = ImageChops.subtract(layer.split()[3], mask)
+    layer.putalpha(alpha)
+
+
+def render_raster_image(actions, *, width=W, height=H, pen_color='#7be0b8'):
+    """Paint raster-layer actions into a transparent RGBA image.
+
+    Only `brush_stroke` (and raster `erase`) are painted; other kinds are
+    ignored here — they belong to the shapes/svg layers. `background` is not
+    painted: the layer is transparent so the SVG background shows through.
+    """
+    _require_pil()
+    layer = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    for action in actions or []:
+        if action.get('layer') != 'raster':
+            continue
+        kind = action.get('kind')
+        points = [(float(x), float(y)) for x, y in action.get('points') or []]
+        size = max(1.0, float(action.get('size', 12)))
+        if kind == 'erase':
+            if len(points) >= 2:
+                _erase_stroke(layer, points, size=size)
+        elif kind == 'brush_stroke' and len(points) >= 2:
+            stroke = _paint_stroke(points, color=action.get('color') or pen_color,
+                                   size=size, brush=action.get('brush', 'ink'),
+                                   opacity=float(action.get('opacity', 1)))
+            layer.alpha_composite(stroke)
+    return layer
+
+
+def render_raster_png(actions, *, width=W, height=H, pen_color='#7be0b8'):
+    """Raster layer as PNG bytes (transparent background)."""
+    image = render_raster_image(actions, width=width, height=height, pen_color=pen_color)
+    buffer = io.BytesIO()
+    image.save(buffer, format='PNG')
+    return buffer.getvalue()
+
+
+def raster_data_uri(actions, *, width=W, height=H, pen_color='#7be0b8'):
+    """Raster layer as a PNG data URI for embedding in SVG, or None if empty."""
+    raster_ops = [a for a in (actions or []) if a.get('layer') == 'raster']
+    if not raster_ops:
+        return None
+    encoded = base64.b64encode(render_raster_png(
+        raster_ops, width=width, height=height, pen_color=pen_color)).decode('ascii')
+    return f'data:image/png;base64,{encoded}'
+
+
+def draw_object_pil(draw, obj, *, pen_color='#7be0b8', background='#000000'):
+    """Draw one vector (shapes/svg-layer) object onto a Pillow ImageDraw.
+
+    Used by `canvas.svg.render_png` to produce a composited PNG. Covers the
+    core vector kinds; raw `svg` imports cannot be rasterized without an SVG
+    rasterizer and are skipped (they still appear in the SVG export).
+    """
+    kind = obj.get('kind')
+    if kind in ('curve', 'path', 'polygon', 'line'):
+        points = [(float(x), float(y)) for x, y in obj.get('points') or []]
+        if len(points) < 2:
+            return
+        if kind == 'curve' and len(points) >= 4 and (len(points) - 1) % 3 == 0:
+            from .stroke import sample_points
+            points = sample_points(points, cubic=True)
+        fill = obj.get('fill', kind == 'polygon')
+        if fill and kind in ('curve', 'path', 'polygon'):
+            fill_rgb = _hex_rgb(obj.get('fill_color') or pen_color)
+            alpha = int(255 * float(obj.get('opacity', 1)))
+            draw.polygon(points, fill=fill_rgb + (alpha,))
+        if obj.get('stroke') is not False and obj.get('color'):
+            rgb = _hex_rgb(obj['color'])
+            alpha = int(255 * float(obj.get('opacity', 1)))
+            width = max(1, int(round(float(obj.get('size', 4)))))
+            draw.line(points, fill=rgb + (alpha,), width=width, joint='curve')
+    elif kind in ('rectangle', 'ellipse'):
+        x, y = float(obj.get('x', 0)), float(obj.get('y', 0))
+        w, h = float(obj.get('width', 0)), float(obj.get('height', 0))
+        box = [x, y, x + w, y + h]
+        alpha = int(255 * float(obj.get('opacity', 1)))
+        if obj.get('fill'):
+            fill_rgb = _hex_rgb(obj.get('fill_color') or pen_color)
+            shape = draw.rectangle if kind == 'rectangle' else draw.ellipse
+            shape(box, fill=fill_rgb + (alpha,))
+        if obj.get('stroke') is not False and obj.get('color'):
+            rgb = _hex_rgb(obj['color'])
+            width = max(1, int(round(float(obj.get('size', 4)))))
+            shape = draw.rectangle if kind == 'rectangle' else draw.ellipse
+            shape(box, outline=rgb + (alpha,), width=width)
+    elif kind == 'text':
+        font = ImageFont.load_default()
+        rgb = _hex_rgb(obj.get('color') or pen_color)
+        alpha = int(255 * float(obj.get('opacity', 1)))
+        draw.text((float(obj.get('x', 0)), float(obj.get('y', 0))),
+                  str(obj.get('text', '')), fill=rgb + (alpha,), font=font)
+    elif kind == 'letter':
+        x, y = float(obj.get('x', 270)), float(obj.get('y', 20))
+        w, h = float(obj.get('width', 460)), float(obj.get('height', 610))
+        font = ImageFont.load_default()
+        rgb = _hex_rgb(obj.get('color') or pen_color)
+        draw.rectangle([x, y, x + w, y + h], fill=_hex_rgb(background) + (255,),
+                       outline=rgb + (255,))
+        size = float(obj.get('size', 20))
+        line_height = float(obj.get('line_height', 1.5))
+        margin = float(obj.get('margin', 40))
+        for i, line in enumerate(str(obj.get('text', '')).split('\n')):
+            draw.text((x + margin, y + margin + i * size * line_height),
+                      line, fill=rgb + (255,), font=font)
