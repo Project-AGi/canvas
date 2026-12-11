@@ -110,7 +110,7 @@ canvas render-png actions.json -o drawing.png    # composited PNG
 ```
 
 Install test dependencies with `pip install -e '.[test]'` and run `pytest`
-(123 tests, including `tests/test_studio_v3.py` and `tests/test_image_source.py`).
+(143 tests, including `tests/test_studio_v3.py` and `tests/test_image_source.py`).
 
 ## Image source: MossImage generation or file import
 
@@ -119,12 +119,16 @@ One `image` action kind, two sources, resolved the same way
 
 - **MossImage generation** (`source: 'moss'`): `{"kind":"image","source":"moss","prompt":"<detailed English scene description>","x":0,"y":0,"width":500,"height":400}`. Rendered by the Project-AGi/imaging `MossClient` (MossInfer `moss-server` sidecar) when that optional package is installed; generation size is picked from the placement (256..704 px per side, 16-pixel grid). Device/VRAM/timeout come from the `MOSS_PAINT_DEVICE` / `MOSS_PAINT_VRAM_MIB` / `MOSS_PAINT_TIMEOUT_SECONDS` environment variables, or the `canvas image` flags below. Without imaging or weights, resolution raises `MossUnavailableError` — a clear error, never a traceback — and the caller falls back to vector drawing or file import.
 - **MossImage with a reference** (img2img/inpaint): add `"reference":"<project-relative PNG/JPG path>"` to a `source: 'moss'` action, plus optional `"strength": 0..1` (default 0.75; 0.25–0.45 stays close to the reference, 0.5–0.7 lets the prompt change the scene), `"resize": "crop" | "fit" | "stretch"` (default `crop`), and `"mask": "<project-relative PNG/JPG path>"` (white regenerates, black keeps the reference pixel-exact outside the mask). The reference and mask are resolved inside the project directory and passed to `MossClient.generate(init_image=..., strength=..., resize=..., mask=...)`; img2img needs the 4-step turbo LoRA (`MOSS_PAINT_TURBO=1`), and uses `MOSS_PAINT_I2I_STEPS` (default 8) because `strength` samples only the tail of the schedule. The engine has no identity lock: expect a look-alike, not the same face.
+- **MossImage edit** (`"mode":"edit"`): add `"mode":"edit"` and a `"reference"` image, and phrase the prompt as an instruction that names only the change, e.g. `"Change only the background to a bright modern gym with large windows. Keep the character, face, hair, pose, outfit and composition unchanged."`. Runs the Moss-Image-Edit LoRA (30 steps, CFG 4, ~1 MP) instead of the turbo LoRA and holds the rest of the frame; it does not take `"strength"`/`"mask"`/`"resize"`. Use it for background/outfit/material changes to a supplied photo. It still paints a look-alike, not an exact copy of the face, so generate at about 1024 px: at 768 the adapter drifts to a different person.
 - **File import** (`source: 'file'`): `{"kind":"image","source":"file","file":"<project-relative PNG/JPG/WebP path>","x":0,"y":0,"width":500,"height":400}`. The file is validated by magic bytes (not extension), size-checked (10 MB limit), copied into `assets/<sha256>.<ext>` by content hash, and embedded as base64 PNG (`png_b64`) so the resolved action renders anywhere. Paths must stay inside the project directory — `..` escapes and absolute paths outside it are rejected.
 
 ```sh
 canvas image --source moss --prompt "a red apple on a wooden table" --width 500 --height 400 -o action.json
 canvas image --source moss --prompt "the same portrait in a bright gym" \
   --reference ref.png --strength 0.45 --resize fit --width 500 --height 400 -o action.json
+canvas image --source moss --mode edit \
+  --prompt "Change only the background to a bright gym. Keep the character, face, hair, pose, outfit and composition unchanged." \
+  --reference ref.png --width 500 --height 400 -o action.json
 canvas image --source moss --prompt "a new background" \
   --reference ref.png --mask mask.png --strength 1.0 --width 500 --height 400 -o action.json
 canvas image --source file --file pic.png --x 10 --y 20 --width 500 --height 400 -o action.json
@@ -141,8 +145,9 @@ like any placed rect. `build_draw_schema(allow_paints=True)` requires
 `source` on image actions; `register_image_kind()` registers the kind
 (the `canvas image` command does it for you) and supersedes imagegen's
 prompt-only bridge registration when called after it. The action's
-`reference` is img2img (`--init-image`); the engine's protocol-only
-`vision_references` conditioning is not exposed here.
+`reference` is img2img (`--init-image`) by default and the edit adapter's
+source when `"mode":"edit"`; the engine's protocol-only `vision_references`
+conditioning is not exposed here.
 
 A raster backend such as MOSS-Image (5B DiT, layout-JSON) belongs beside
 this vector canvas as an optional image layer, not copied into it.
