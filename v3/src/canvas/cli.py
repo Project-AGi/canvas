@@ -37,6 +37,10 @@ def _image_command(args, parser):
             if not args.prompt:
                 raise ImageSourceError("source 'moss' needs --prompt")
             spec["prompt"] = args.prompt
+            if args.mode:
+                spec["mode"] = args.mode
+                if args.mode == "edit" and not args.reference:
+                    raise ImageSourceError("--mode edit needs --reference")
             if args.reference:
                 spec["reference"] = args.reference
                 if args.strength is not None:
@@ -54,9 +58,10 @@ def _image_command(args, parser):
             if not args.file:
                 raise ImageSourceError("source 'file' needs --file")
             if (args.reference or args.mask or args.strength is not None
-                    or args.resize):
+                    or args.resize or args.mode):
                 raise ImageSourceError(
-                    "--reference/--mask/--strength/--resize are for source 'moss'")
+                    "--reference/--mask/--strength/--resize/--mode are for "
+                    "source 'moss'")
             spec["file"] = args.file
         action = validate_actions([spec])[0]
         resolved = validate_actions(
@@ -94,7 +99,10 @@ def main(argv=None):
                               help="moss: generate with MossImage from --prompt; file: import --file")
     image_parser.add_argument("--prompt", help="scene description for MossImage generation")
     image_parser.add_argument("--reference",
-                              help="project-relative PNG/JPG reference for img2img (source moss)")
+                              help="project-relative PNG/JPG reference for img2img or --mode edit (source moss)")
+    image_parser.add_argument("--mode", choices=("paint", "edit"), default=None,
+                              help="MossImage path: paint from the prompt (default) "
+                                   "or edit only what the prompt names in --reference")
     image_parser.add_argument("--strength", type=float, default=None,
                               help="img2img strength 0..1 (default 0.75; lower stays closer to the reference)")
     image_parser.add_argument("--mask",

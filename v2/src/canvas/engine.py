@@ -235,8 +235,12 @@ already provides SVG, or precise paths, text-on-path, gradients or icon geometry
 more than per-object editing. Use paint/MOSS raster for photoreal, texture, painterly
 brushwork, person likeness or a complex scene polygons cannot carry; then optionally
 overlay canvas actions (labels, highlights, frame) on the raster. An image action
-carries its source: source 'moss' with a prompt for a MossImage painting, or source
-'file' with a project-relative PNG/JPG/WebP path for a user image; the harness resolves
+carries its source: source 'moss' with a prompt for a MossImage painting (optionally
+add a project-relative 'reference' PNG/JPG with 'strength' 0–1 for img2img, and 'mask'
+for inpainting; or set 'mode' to 'edit' with a 'reference' and a prompt that names only
+the change, e.g. "Change only the background to ... Keep the character, face, hair,
+pose, outfit and composition unchanged"), or source 'file' with a project-relative
+PNG/JPG/WebP path for a user image; the harness resolves
 it (canvas.image_source.resolve_image_action, or `canvas image` on the command line)
 before rendering. Do not rasterize a
 diagram or icon, and do not force photoreal detail into hundreds of polygons.

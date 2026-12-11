@@ -353,8 +353,10 @@ brushwork, person likeness or a complex scene polygons cannot carry; then option
 overlay canvas actions (labels, highlights, frame) on the raster. An image action
 carries its source: source 'moss' with a prompt for a MossImage painting (optionally
 add a project-relative 'reference' PNG/JPG with 'strength' 0–1 for img2img, and 'mask'
-for inpainting), or source 'file' with a project-relative PNG/JPG/WebP path for a user
-image; the harness resolves it (canvas.image_source.resolve_image_action, or
+for inpainting; or set 'mode' to 'edit' with a 'reference' and a prompt that names only
+the change, e.g. "Change only the background to ... Keep the character, face, hair,
+pose, outfit and composition unchanged"), or source 'file' with a project-relative
+PNG/JPG/WebP path for a user image; the harness resolves it (canvas.image_source.resolve_image_action, or
 `canvas image` on the command line) before rendering. Do not rasterize a
 diagram or icon, and do not force photoreal detail into hundreds of polygons.
 Theme defaults only: dark theme starts black with a mint pen, light theme starts
@@ -433,7 +435,10 @@ work with a recorded reason (never silently moved), and keeps per-action
 worker attribution. The director may place a MossImage raster (an image action)
 for a photographic reference; when the user supplies a picture to follow, give
 that action a project-relative 'reference' with 'strength' (img2img) or a 'mask'
-(inpaint) so the painting follows it instead of inventing a new subject. 128
+(inpaint) so the painting follows it instead of inventing a new subject. For a
+"change only this part" request (background, outfit, material), set 'mode' to
+'edit' and phrase the prompt as "Change only X ... keep the character, face,
+hair, pose, outfit and composition unchanged". 128
 actions per pass is a ceiling, not a quota: use only
 the actions the image needs, stop when the painting is complete.'''
 

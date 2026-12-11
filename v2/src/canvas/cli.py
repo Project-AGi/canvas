@@ -37,11 +37,31 @@ def _image_command(args, parser):
             if not args.prompt:
                 raise ImageSourceError("source 'moss' needs --prompt")
             spec["prompt"] = args.prompt
+            if args.mode:
+                spec["mode"] = args.mode
+                if args.mode == "edit" and not args.reference:
+                    raise ImageSourceError("--mode edit needs --reference")
+            if args.reference:
+                spec["reference"] = args.reference
+                if args.strength is not None:
+                    spec["strength"] = args.strength
+                if args.resize:
+                    spec["resize"] = args.resize
+                if args.mask:
+                    spec["mask"] = args.mask
+            elif args.mask or args.strength is not None or args.resize:
+                raise ImageSourceError(
+                    "--mask/--strength/--resize need --reference")
             apply_moss_options(device=args.device, vram_mib=args.vram_mib,
                                timeout_seconds=args.timeout)
         else:
             if not args.file:
                 raise ImageSourceError("source 'file' needs --file")
+            if (args.reference or args.mask or args.strength is not None
+                    or args.resize or args.mode):
+                raise ImageSourceError(
+                    "--reference/--mask/--strength/--resize/--mode are for "
+                    "source 'moss'")
             spec["file"] = args.file
         action = validate_actions([spec])[0]
         resolved = validate_actions(
@@ -77,6 +97,17 @@ def main(argv=None):
     image_parser.add_argument("--source", choices=("moss", "file"), required=True,
                               help="moss: generate with MossImage from --prompt; file: import --file")
     image_parser.add_argument("--prompt", help="scene description for MossImage generation")
+    image_parser.add_argument("--reference",
+                              help="project-relative PNG/JPG reference for img2img or --mode edit (source moss)")
+    image_parser.add_argument("--mode", choices=("paint", "edit"), default=None,
+                              help="MossImage path: paint from the prompt (default) "
+                                   "or edit only what the prompt names in --reference")
+    image_parser.add_argument("--strength", type=float, default=None,
+                              help="img2img strength 0..1 (default 0.75; lower stays closer to the reference)")
+    image_parser.add_argument("--mask",
+                              help="project-relative PNG/JPG mask for inpainting (white regenerates, black keeps)")
+    image_parser.add_argument("--resize", choices=("crop", "fit", "stretch"), default=None,
+                              help="how the reference is fitted to the generation size (default crop)")
     image_parser.add_argument("--file", help="project-relative PNG/JPG/WebP path to import")
     image_parser.add_argument("--x", type=float, default=0, help="placement x (default 0)")
     image_parser.add_argument("--y", type=float, default=0, help="placement y (default 0)")

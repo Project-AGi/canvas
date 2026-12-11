@@ -40,13 +40,13 @@ class FakeMoss:
     def available(self):
         return self._available
 
-    def generate(self, prompt, width, height):
-        self.calls.append((prompt, width, height))
+    def generate(self, prompt, width, height, **kwargs):
+        self.calls.append((prompt, width, height, kwargs))
         return self._png
 
 
 class FailingMoss(FakeMoss):
-    def generate(self, prompt, width, height):
+    def generate(self, prompt, width, height, **kwargs):
         raise RuntimeError('moss-server stopped')
 
 
@@ -140,9 +140,10 @@ def test_schema_hides_image_without_paints():
 
 
 # ------------------------------------------------------------------- moss --
-def test_moss_missing_is_graceful_unavailable():
-    # imaging is not installed in this environment; resolution must fail
-    # with MossUnavailableError, never an import traceback.
+def test_moss_missing_is_graceful_unavailable(monkeypatch):
+    # Force the engine binary to be absent: resolution must fail with
+    # MossUnavailableError, never an import traceback.
+    monkeypatch.setenv('MOSS_PAINT_SERVER_BIN', '/nonexistent/moss-server')
     action = validate_actions([{'kind': 'image', 'source': 'moss',
                                 'prompt': 'a red apple',
                                 'width': 100, 'height': 100}])[0]
@@ -161,8 +162,117 @@ def test_moss_stub_generates_and_embeds():
     assert resolved['source'] == 'moss'
     assert client.calls[0][0] == 'a red apple'
     # generation size stays on the 16-pixel grid, 256..704 per side
-    assert all(256 <= v <= 704 and v % 16 == 0 for v in client.calls[0][1:])
+    assert all(256 <= v <= 704 and v % 16 == 0 for v in client.calls[0][1:3])
     assert 'data:image/png;base64,' in render([resolved], validate=False)
+
+
+def test_moss_reference_img2img_passes_init_image(tmp_path):
+    png = make_png()
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(make_png(color=(0, 255, 0)))
+    client = FakeMoss(png)
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': 'ref.png', 'strength': 0.35, 'resize': 'fit',
+        'width': 500, 'height': 400}])[0]
+    assert action['reference'] == 'ref.png' and action['strength'] == 0.35
+    resolved = resolve_image_action(action, moss_client=client,
+                                    project_dir=tmp_path)
+    assert resolved['png_b64'] == base64.b64encode(png).decode()
+    prompt, width, height, kwargs = client.calls[0]
+    assert prompt == 'a red apple'
+    assert kwargs == {'init_image': str(ref.resolve()),
+                      'strength': 0.35, 'resize': 'fit'}
+
+
+def test_moss_reference_with_mask_passes_both(tmp_path):
+    client = FakeMoss(make_png())
+    (tmp_path / 'ref.jpg').write_bytes(make_jpeg())
+    (tmp_path / 'mask.png').write_bytes(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': 'ref.jpg', 'mask': 'mask.png',
+        'width': 500, 'height': 400}])[0]
+    resolve_image_action(action, moss_client=client, project_dir=tmp_path)
+    kwargs = client.calls[0][3]
+    assert kwargs['init_image'] == str((tmp_path / 'ref.jpg').resolve())
+    assert kwargs['mask'] == str((tmp_path / 'mask.png').resolve())
+
+
+def test_moss_edit_mode_passes_reference(tmp_path):
+    png = make_png()
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(make_png(color=(0, 255, 0)))
+    client = FakeMoss(png)
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'mode': 'edit',
+        'prompt': 'Change only the background to a bright gym.',
+        'reference': 'ref.png', 'width': 500, 'height': 400}])[0]
+    assert action['mode'] == 'edit'
+    resolved = resolve_image_action(action, moss_client=client,
+                                    project_dir=tmp_path)
+    assert resolved['png_b64'] == base64.b64encode(png).decode()
+    _, width, height, kwargs = client.calls[0]
+    assert kwargs == {'mode': 'edit', 'reference': str(ref.resolve())}
+    # an edit runs at about 1 MP even though the placement is small
+    assert max(width, height) == 1024
+    assert width % 16 == 0 and height % 16 == 0
+
+
+def test_moss_edit_requires_reference():
+    with pytest.raises(ValueError, match="needs a 'reference'"):
+        validate_actions([{'kind': 'image', 'source': 'moss', 'mode': 'edit',
+                           'prompt': 'x', 'width': 100, 'height': 100}])
+
+
+def test_moss_edit_rejects_img2img_options():
+    for option in ({'strength': 0.5}, {'resize': 'fit'}, {'mask': 'mask.png'}):
+        action = {'kind': 'image', 'source': 'moss', 'mode': 'edit',
+                  'prompt': 'x', 'reference': 'ref.png',
+                  'width': 100, 'height': 100, **option}
+        with pytest.raises(ValueError, match='edit mode'):
+            validate_actions([action])
+
+
+class NoEditMoss(FakeMoss):
+    edit_ready = False
+
+
+def test_moss_edit_needs_lora(tmp_path):
+    client = NoEditMoss(make_png())
+    (tmp_path / 'ref.png').write_bytes(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'mode': 'edit',
+        'prompt': 'Change only the background.', 'reference': 'ref.png',
+        'width': 100, 'height': 100}])[0]
+    with pytest.raises(MossUnavailableError, match='Edit LoRA'):
+        resolve_image_action(action, moss_client=client,
+                             project_dir=tmp_path)
+
+
+def test_moss_reference_outside_project_rejected(tmp_path):
+    outside = tmp_path.parent / 'outside.png'
+    outside.write_bytes(make_png())
+    client = FakeMoss(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'prompt': 'a red apple',
+        'reference': '../outside.png', 'width': 500, 'height': 400}])[0]
+    with pytest.raises(ImageSourceError):
+        resolve_image_action(action, moss_client=client, project_dir=tmp_path)
+
+
+def test_mask_without_reference_rejected():
+    with pytest.raises(ValueError):
+        validate_actions([{'kind': 'image', 'source': 'moss', 'prompt': 'x',
+                           'mask': 'mask.png', 'width': 100, 'height': 100}])
+
+
+def test_bad_strength_rejected():
+    for value in (-0.1, 1.1, 'close', True):
+        with pytest.raises(ValueError):
+            validate_actions([{'kind': 'image', 'source': 'moss', 'prompt': 'x',
+                               'reference': 'ref.png', 'strength': value,
+                               'width': 100, 'height': 100}])
 
 
 def test_moss_unavailable_client_is_graceful():
@@ -293,7 +403,8 @@ def test_cli_file_import_end_to_end(tmp_path, capsys):
     assert 'data:image/png;base64,' in render(payload['actions'])
 
 
-def test_cli_moss_missing_exits_2(capsys):
+def test_cli_moss_missing_exits_2(monkeypatch, capsys):
+    monkeypatch.setenv('MOSS_PAINT_SERVER_BIN', '/nonexistent/moss-server')
     with pytest.raises(SystemExit) as error:
         main(['image', '--source', 'moss', '--prompt', 'a red apple'])
     assert error.value.code == 2
@@ -312,3 +423,16 @@ def test_cli_moss_without_prompt_exits_2(capsys):
     with pytest.raises(SystemExit) as error:
         main(['image', '--source', 'moss'])
     assert error.value.code == 2
+
+
+def test_cli_edit_needs_reference(tmp_path, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'moss', '--prompt', 'x', '--mode', 'edit',
+              '--project-dir', str(tmp_path)])
+    assert error.value.code == 2
+    assert 'needs --reference' in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'file', '--file', 'pic.png', '--mode', 'edit',
+              '--project-dir', str(tmp_path)])
+    assert error.value.code == 2
+    assert "source 'moss'" in capsys.readouterr().err

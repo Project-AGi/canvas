@@ -201,6 +201,57 @@ def test_moss_reference_with_mask_passes_both(tmp_path):
     assert kwargs['mask'] == str((tmp_path / 'mask.png').resolve())
 
 
+def test_moss_edit_mode_passes_reference(tmp_path):
+    png = make_png()
+    ref = tmp_path / 'ref.png'
+    ref.write_bytes(make_png(color=(0, 255, 0)))
+    client = FakeMoss(png)
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'mode': 'edit',
+        'prompt': 'Change only the background to a bright gym.',
+        'reference': 'ref.png', 'width': 500, 'height': 400}])[0]
+    assert action['mode'] == 'edit'
+    resolved = resolve_image_action(action, moss_client=client,
+                                    project_dir=tmp_path)
+    assert resolved['png_b64'] == base64.b64encode(png).decode()
+    _, width, height, kwargs = client.calls[0]
+    assert kwargs == {'mode': 'edit', 'reference': str(ref.resolve())}
+    # an edit runs at about 1 MP even though the placement is small
+    assert max(width, height) == 1024
+    assert width % 16 == 0 and height % 16 == 0
+
+
+def test_moss_edit_requires_reference():
+    with pytest.raises(ValueError, match="needs a 'reference'"):
+        validate_actions([{'kind': 'image', 'source': 'moss', 'mode': 'edit',
+                           'prompt': 'x', 'width': 100, 'height': 100}])
+
+
+def test_moss_edit_rejects_img2img_options():
+    for option in ({'strength': 0.5}, {'resize': 'fit'}, {'mask': 'mask.png'}):
+        action = {'kind': 'image', 'source': 'moss', 'mode': 'edit',
+                  'prompt': 'x', 'reference': 'ref.png',
+                  'width': 100, 'height': 100, **option}
+        with pytest.raises(ValueError, match='edit mode'):
+            validate_actions([action])
+
+
+class NoEditMoss(FakeMoss):
+    edit_ready = False
+
+
+def test_moss_edit_needs_lora(tmp_path):
+    client = NoEditMoss(make_png())
+    (tmp_path / 'ref.png').write_bytes(make_png())
+    action = validate_actions([{
+        'kind': 'image', 'source': 'moss', 'mode': 'edit',
+        'prompt': 'Change only the background.', 'reference': 'ref.png',
+        'width': 100, 'height': 100}])[0]
+    with pytest.raises(MossUnavailableError, match='Edit LoRA'):
+        resolve_image_action(action, moss_client=client,
+                             project_dir=tmp_path)
+
+
 def test_moss_reference_outside_project_rejected(tmp_path):
     outside = tmp_path.parent / 'outside.png'
     outside.write_bytes(make_png())
@@ -427,6 +478,19 @@ def test_cli_img2img_options_need_moss_reference(tmp_path, capsys):
         main(['image', '--source', 'moss', '--prompt', 'x', '--strength', '0.5'])
     assert error.value.code == 2
     assert 'need --reference' in capsys.readouterr().err
+
+
+def test_cli_edit_needs_reference(tmp_path, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'moss', '--prompt', 'x', '--mode', 'edit',
+              '--project-dir', str(tmp_path)])
+    assert error.value.code == 2
+    assert 'needs --reference' in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        main(['image', '--source', 'file', '--file', 'pic.png', '--mode', 'edit',
+              '--project-dir', str(tmp_path)])
+    assert error.value.code == 2
+    assert "source 'moss'" in capsys.readouterr().err
 
 
 def test_resolve_moss_rejects_bad_strength_and_resize(tmp_path):
