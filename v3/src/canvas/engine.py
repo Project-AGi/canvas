@@ -32,22 +32,36 @@ DRAWABLE_KINDS = {'curve', 'path', 'polygon', 'erase', 'line', 'rectangle',
 EDIT_KINDS = {'select', 'move', 'delete', 'style', 'front', 'back'}
 
 
-def _assign_missing_ids(actions):
+def _assign_missing_ids(actions, existing_ids=()):
     """Auto-assign stable ids to new drawable shapes that lack one.
 
     Deterministic per batch (obj-1, obj-2, ... in draw order), skipping any
     id already supplied in the batch, so loose-mode drawings stay editable
-    by id in later passes. Edit ops are untouched: they must name a target.
+    by id in later passes. `existing_ids` are the ids of objects already on
+    the canvas: a later pass continues the numbering (obj-8, obj-9, ...)
+    instead of re-issuing obj-1 and colliding with finished art. A drawable
+    that reuses a taken id gets a fresh one, because two objects can never
+    share an id. Edit ops are untouched: they must name a target.
     """
-    used = {a['id'] for a in actions if isinstance(a.get('id'), str) and a['id']}
+    taken = {ident for ident in existing_ids if isinstance(ident, str) and ident}
     n = 0
+    for ident in taken:
+        match = re.fullmatch(r'obj-(\d+)', ident)
+        if match:
+            n = max(n, int(match.group(1)))
     for action in actions:
-        if action.get('kind') in DRAWABLE_KINDS and not action.get('id'):
+        if action.get('kind') not in DRAWABLE_KINDS:
+            continue
+        ident = action.get('id')
+        if isinstance(ident, str) and ident and ident not in taken:
+            taken.add(ident)
+            continue
+        while True:
             n += 1
-            while f'obj-{n}' in used:
-                n += 1
-            action['id'] = f'obj-{n}'
-            used.add(action['id'])
+            if f'obj-{n}' not in taken:
+                break
+        action['id'] = f'obj-{n}'
+        taken.add(action['id'])
     return actions
 
 KINDS = ['curve', 'path', 'polygon', 'erase', 'line', 'rectangle', 'ellipse',
@@ -442,7 +456,12 @@ hair, pose, outfit and composition unchanged". 128
 actions per pass is a ceiling, not a quota: use only
 the actions the image needs, stop when the painting is complete.'''
 
-def validate_actions(actions, *, allow_image_layers=False):
+def validate_actions(actions, *, allow_image_layers=False, existing_ids=()):
+    """Validate and normalise a batch of canvas actions.
+
+    existing_ids names objects already on the canvas so auto-assigned ids do
+    not collide with art drawn by earlier passes or requests.
+    """
     if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
         raise ValueError(f'Expected 1 to {MAX_ACTIONS} canvas actions')
     result = []
@@ -560,10 +579,10 @@ def validate_actions(actions, *, allow_image_layers=False):
         validator = _KIND_VALIDATORS.get(action['kind'])
         if validator:
             validator(action, result[-1], allow_image_layers=allow_image_layers)
-    return _assign_missing_ids(result)
+    return _assign_missing_ids(result, existing_ids)
 
 
-def repair_model_actions(actions):
+def repair_model_actions(actions, existing_ids=()):
     """Repair common model slips independently so one bad action can't void a drawing.
 
     Valid actions are returned unchanged. Malformed actions get a small set of
@@ -600,7 +619,7 @@ def repair_model_actions(actions):
         # Do not rewrite valid input. Apart from avoiding needless output
         # churn, this preserves model-supplied fields byte-for-byte.
         try:
-            validate_actions([original])
+            validate_actions([original], existing_ids=existing_ids)
         except Exception:
             pass
         else:
@@ -670,11 +689,11 @@ def repair_model_actions(actions):
             action = {**action, 'kind': 'path', 'smooth': True}
 
         try:
-            normalized = validate_actions([action])
+            normalized = validate_actions([action], existing_ids=existing_ids)
         except Exception:
             continue
         repaired.extend(normalized)
-    return _assign_missing_ids(repaired)
+    return _assign_missing_ids(repaired, existing_ids)
 
 
 def canvas_context(objects, selected=None, max_chars=3600):
