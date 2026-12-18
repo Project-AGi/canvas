@@ -232,7 +232,17 @@ def build_draw_schema(action_limit=DEFAULT_ACTION_LIMIT, allow_paints=False, str
             minimum = {"curve": 4, "path": 2, "polygon": 3,
                        "line": 2, "erase": 2, "brush_stroke": 2}[kind]
             points["minItems"] = minimum
-            if kind == "line":
+            if kind == "curve":
+                # A curve is start + cubic triples. Four, seven or ten points
+                # cover organic silhouettes; dense paths use `path`. Capping
+                # here stops models padding a curve to the old 31-point limit
+                # with repeated endpoints, which wastes the output budget.
+                points["maxItems"] = 10
+                points["description"] = (
+                    "Curve: exactly 4, 7, or 10 points: start, then groups of "
+                    "control1, control2, endpoint. Never repeat an endpoint to "
+                    "pad the count; use a smooth path for more detail.")
+            elif kind == "line":
                 points["maxItems"] = 2
             elif kind == "brush_stroke":
                 points["maxItems"] = 2000
@@ -346,8 +356,8 @@ primitive is only an underpainting, never a finished subject. For example, an ap
 lobed asymmetric body with a top indentation, stem, leaf, modeled light and a cast shadow, not
 one ellipse. Apply the same principle to other subjects: include the few features that make it
 read immediately, then use restrained shadow and highlight layers to give it depth.
-128 actions per pass is a ceiling, not a quota: use only the actions the image needs, never pad detail to fill the budget, and stop when the drawing is complete. Simple images use few actions. At most 31 points in each new contour.
-Prefer 4–10 point cubic curves to dense paths. Complete valid JSON before adding more detail.
+128 actions per pass is a ceiling, not a quota: use only the actions the image needs, never pad detail to fill the budget, and stop when the drawing is complete. Simple images use few actions. Prefer 4–7 point cubic curves; never pad a contour with repeated points.
+Complete valid JSON before adding more detail.
 First establish a recognizable complete draft; later passes refine it. Set more=true only when
 another pass is genuinely needed for the user's request; set more=false and stop as soon as
 the drawing is complete — do not keep adding actions or passes to use up the budget. Compose as complex a
@@ -355,6 +365,13 @@ painting as the subject deserves across passes: pass 1 background and large colo
 masses, pass 2 main forms and anatomy, pass 3 shadow/highlight modelling, pass 4
 texture, atmosphere and focal detail, then an art-review pass. Layer many translucent
 shapes for depth instead of stopping at a flat icon.
+Painterly finish: for organic subjects, build form from smooth curve/path contours and 2–4
+overlapping translucent tonal layers (base, shadow, highlight) with opacity 0.15–0.5, gradients
+or harmonized hues, and a consistent light direction. Use polygon only for architecture, straight
+edges, horizons and graphic layouts; do not reduce a fruit, face, animal or foliage to flat
+polygon facets. Create a paint-brush feel with layered curved masses, gradients and low-opacity
+overlays, not hard polygon blocks. Avoid one solid fill per object and avoid outlining every
+shape; a clean flat icon is only a diagram, not a painting.
 If you use an opaque full-canvas background, it must be the first action of the first pass. Never
 add another full-canvas cover during refinement. Do not add text, labels, captions or commentary
 to the canvas unless the user explicitly asks for writing; keep your prose in response instead.
@@ -402,9 +419,9 @@ provides 2–8 sorted {offset:0..1,color:"#RRGGBB"} stops. gradient_angle is deg
 90=down. Low opacity and brush=soft build subtle haze or shading; marker is translucent.
 
 Use curve for clean organic shapes: points=[start,control1,control2,end,...control1,control2,end].
-Each point is [x,y]; 1+3n points, at most 31 per new contour. Fill closes the contour. Example leaf:
+Each point is [x,y]; 1+3n points. Fill closes the contour. Example leaf:
 {"kind":"curve","points":[[300,400],[220,280],[270,160],[380,140],[400,240],[370,340],[300,400]],"fill":true,"stroke":false,"fill_color":"#648c55"}.
-Every curve must have exactly 4, 7, 10, …, 31 points per new contour. If unsure, use a smooth path instead.
+A new curve must have exactly 4, 7, or 10 points; never pad it with repeated endpoints. If you need more detail, use a smooth path instead.
 Path/polygon join points, smooth=true rounds corners. Polygon fills automatically.
 New-object ids are optional: the harness auto-assigns stable ids (obj-1, obj-2, ...) to
 shapes without one, so spend tokens on geometry and colour, not bookkeeping. Give a short
@@ -414,8 +431,9 @@ move needs id, dx and dy; delete/select/front/back need id; clear/undo/redo need
 For visible paint, use hex colors: fill_color for a filled interior, color for a visible
 outline or text, and both when an object has both. Use stroke=false to hide an outline.
 Rectangle/ellipse need x,y,width,height with positive dimensions; a full-canvas backdrop
-is x=0,y=0,width=1000,height=650. Use polygon for silhouette corners; curve points are
-cubic controls. Fill/stroke choices are optional when drawing; defaults apply.
+is x=0,y=0,width=1000,height=650. Use curve or smooth path for organic silhouettes; reserve
+polygon for straight-edged architecture and design. Curve points are cubic controls. Fill/stroke
+choices may be required by the drawing schema; fill_color and color carry the visible paint.
 Line uses two points. Rectangle/ellipse use x,y,width,height. Keep all geometry in bounds,
 usually inside x=35..965, y=30..620, except an intentional full-canvas background.
 A portrait needs a coherent head, neck and shoulders, paired eyes/brows, nose and mouth;
